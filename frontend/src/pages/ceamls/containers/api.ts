@@ -586,14 +586,17 @@ export const containerAction = async (
 
 /** A shell in the machine, through the hub's websocket proxy. One command
  *  word only: the proxy keeps one value of a repeated query key. */
-export const shellSocketUrl = (ns: string, pod: string): string =>
+const execSocketUrl = (ns: string, pod: string, command: string, terminal: boolean): string =>
   `${window.location.protocol.replace(/^http/i, 'ws')}//${
     window.location.host
   }/wss/k8s/api/v1/namespaces/${encodeURIComponent(ns)}/pods/${encodeURIComponent(
     pod,
-  )}/exec?container=${MACHINE}&command=${encodeURIComponent(
-    '/usr/local/bin/ceamls-shell',
-  )}&stdin=true&stdout=true&stderr=true&tty=true`;
+  )}/exec?container=${MACHINE}&command=${encodeURIComponent(command)}&stdout=true&stderr=true${
+    terminal ? '&stdin=true&tty=true' : ''
+  }`;
+
+export const shellSocketUrl = (ns: string, pod: string): string =>
+  execSocketUrl(ns, pod, '/usr/local/bin/ceamls-shell', true);
 
 /**
  * SSH from a computer with the `ceamls` command signed in. The command
@@ -683,14 +686,50 @@ export const containerSnapshotState = (s: VolumeSnapshotKind): SnapshotState => 
   return { word: 'Taking', tone: 'wait' };
 };
 
+/**
+ * Writes to the disk what the kernel of a running machine still holds in
+ * memory, by running `sync` in it. Linux keeps a new file in memory for up
+ * to 30 seconds, and a snapshot copies the disk, so without this a file
+ * from the last half minute came back empty after a restore (tested
+ * 2026-11-27). A stopped machine has nothing in memory. When the command
+ * cannot run, the snapshot is still taken. The `ceamls` command does the
+ * same (`flush_disk`).
+ */
+const flushDisk = async (ns: string, name: string): Promise<void> => {
+  const pods = await k8sListResourceItems<PodKind>({
+    model: PodModel,
+    queryOptions: { ns, queryParams: { labelSelector: `${CONTAINER_LABEL}=${name}` } },
+  }).catch((): PodKind[] => []);
+  const pod = pods.find(
+    (p) =>
+      !p.metadata?.deletionTimestamp &&
+      p.status?.containerStatuses?.some((c) => c.name === MACHINE && c.state?.running),
+  )?.metadata?.name;
+  if (!pod) {
+    return;
+  }
+  // The cluster closes the socket when the command ends.
+  await new Promise<void>((resolve) => {
+    const ws = new WebSocket(execSocketUrl(ns, pod, '/usr/bin/sync', false), ['v4.channel.k8s.io']);
+    const timer = setTimeout(() => ws.close(), 15000);
+    const done = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    ws.onclose = done;
+    ws.onerror = done;
+  });
+};
+
 /** Takes a snapshot of the machine's disk. `snapshot` is the name the person gave it. */
-export const createContainerSnapshot = (
+export const createContainerSnapshot = async (
   ns: string,
   machine: DeploymentKind,
   snapshot: string,
   note: string,
 ): Promise<VolumeSnapshotKind> => {
   const name = containerName(machine);
+  await flushDisk(ns, name);
   return k8sCreateResource<VolumeSnapshotKind>({
     model: VolumeSnapshotModel,
     resource: {
