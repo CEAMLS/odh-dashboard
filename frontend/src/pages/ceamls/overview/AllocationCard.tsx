@@ -6,7 +6,7 @@ import { Link } from 'react-router-dom';
 import { Alert, Card, CardBody, CardTitle, Content, Skeleton } from '@patternfly/react-core';
 import { Table, Tbody, Td, Th, Thead, Tr } from '@patternfly/react-table';
 import { ProjectSectionID } from '#~/pages/projects/screens/detail/types';
-import { vmsRoute } from '#~/pages/ceamls/routes';
+import { containersRoute, vmsRoute } from '#~/pages/ceamls/routes';
 import { countText, durationText, gibText } from './logic';
 import type { Workload } from './logic';
 
@@ -49,6 +49,7 @@ const AllocationCard: React.FC<Props> = ({ ns, loaded, rows, error, stopped }) =
               <>
                 {' '}
                 Start a <Link to={section(ProjectSectionID.WORKBENCHES)}>workbench</Link>, a{' '}
+                <Link to={containersRoute(ns)}>system container</Link>, a{' '}
                 <Link to={vmsRoute(ns)}>virtual machine</Link> or a{' '}
                 <Link to={section(ProjectSectionID.MODEL_SERVER)}>model deployment</Link>.
               </>

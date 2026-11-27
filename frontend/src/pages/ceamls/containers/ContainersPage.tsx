@@ -1,5 +1,5 @@
 // CEAMLS: the system containers of one project. A watch, so a state change
-// shows without a reload. A trial for administrators.
+// shows without a reload.
 import * as React from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
@@ -13,6 +13,7 @@ import {
   Timestamp,
   ToolbarItem,
 } from '@patternfly/react-core';
+import { ExternalLinkAltIcon } from '@patternfly/react-icons';
 import { ActionsColumn, Td, Tr } from '@patternfly/react-table';
 import { Table } from '@odh-dashboard/ui-core';
 import type { SortableData } from '@odh-dashboard/ui-core';
@@ -24,6 +25,7 @@ import { ConfirmDeleteModal, Loading } from '#~/pages/ceamls/buckets/common';
 import { errorMessage } from '#~/pages/ceamls/vms/api';
 import VmStateLabel from '#~/pages/ceamls/vms/VmState';
 import {
+  CONTAINERS_DOC_URL,
   containerAction,
   containerImage,
   containerName,
@@ -38,8 +40,18 @@ import {
 import type { DeploymentKind, PodKind } from './types';
 
 export const containersTitle = 'System containers';
-export const containersDescription =
-  'A trial, for administrators only. A system container is a Linux machine that starts in seconds: root, systemd, SSH and a disk that stays. It shares the kernel of its node, so it takes shares of a GPU like a workbench does, with no GPU set apart for it.';
+export const containersDescription = (
+  <>
+    Linux machines in the project that start in seconds: root, systemd, SSH and a disk that holds
+    the whole machine. A system container shares the kernel of its node, so it takes shares of a GPU
+    like a workbench does. Open one in the terminal here, or with ceamls system-container ssh from
+    your computer, with the SSH keys from your profile. Each machine has its own list of who may SSH
+    in.{' '}
+    <a href={CONTAINERS_DOC_URL} target="_blank" rel="noopener noreferrer">
+      About system containers <ExternalLinkAltIcon />
+    </a>
+  </>
+);
 
 const columns: SortableData<DeploymentKind>[] = [
   {
@@ -140,7 +152,8 @@ const ContainersPage: React.FC = () => {
       >
         <EmptyStateBody>
           Make one from an image, with CPUs, memory, a disk and GPU shares. It is ready in about 20
-          seconds, and what you install in it stays over a stop and a start.
+          seconds. The disk holds the whole machine, so everything on it stays over a stop and a
+          start.
         </EmptyStateBody>
         <EmptyStateFooter>
           <EmptyStateActions>
@@ -206,8 +219,8 @@ const ContainersPage: React.FC = () => {
           title="Delete system container?"
           body={
             <>
-              This deletes <strong>{containerName(toDelete)}</strong> and its disk. What is on the
-              disk is lost. Files in a bucket stay.
+              This deletes <strong>{containerName(toDelete)}</strong>, its disk and its snapshots.
+              What is on the disk is lost. Files in a bucket stay.
             </>
           }
           confirmLabel="Delete"

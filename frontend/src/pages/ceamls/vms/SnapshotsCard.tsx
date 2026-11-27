@@ -1,6 +1,12 @@
 // CEAMLS: copies of the machine's disk at a moment: take one, put the disk
 // back to one, delete one. Five per machine at most; they are not in the
 // project's quota.
+//
+// SnapshotsPanel is the card itself. It knows nothing about the objects
+// behind a snapshot: a SnapshotSource gives it the rows and the three
+// changes. The default export is the card of a virtual machine. The card of
+// a system container (containers/SnapshotsCard.tsx) gives the same panel
+// its own source.
 import * as React from 'react';
 import {
   Alert,
@@ -33,28 +39,64 @@ import {
   snapshotState,
   useSnapshots,
 } from './api';
-import type { VirtualMachineSnapshotKind } from './types';
+import type { SnapshotState } from './api';
 import VmStateLabel from './VmState';
 
-const when = (s: VirtualMachineSnapshotKind): string | undefined =>
-  s.status?.creationTime ?? s.metadata?.creationTimestamp;
+/** One row of the card. */
+export type SnapshotItem = {
+  /** The name of the object, which restore and delete take. */
+  id: string;
+  /** The name the person gave the snapshot. */
+  name: string;
+  uid?: string;
+  taken?: string;
+  note?: string;
+  state: SnapshotState;
+};
+
+/** What the card needs from the kind of machine. */
+export type SnapshotSource = {
+  items: SnapshotItem[];
+  loaded: boolean;
+  loadError?: Error;
+  /** The name the Take dialog starts with; `taken` are the names in use. */
+  defaultName: (taken: string[]) => string;
+  /** The longest name a snapshot may have. */
+  nameMax: number;
+  take: (name: string, note: string) => Promise<unknown>;
+  restore: (id: string) => Promise<void>;
+  remove: (id: string) => Promise<unknown>;
+  /** Set when a restore cannot start now. It says what the person does first. */
+  restoreBlocked?: string;
+  words: {
+    /** The card without a snapshot. */
+    empty: string;
+    /** In the Restore dialog, after "The disk goes back to <time>." */
+    restoreWarning: string;
+    /** While the restore runs. */
+    restoring: string;
+    /** When the restore is done. */
+    restored: string;
+  };
+};
 
 const TakeModal: React.FC<{
-  ns: string;
-  vm: string;
+  machine: string;
+  source: SnapshotSource;
   taken: string[];
   onClose: () => void;
-}> = ({ ns, vm, taken, onClose }) => {
-  const [name, setName] = React.useState(() => defaultSnapshotName(vm, taken));
+}> = ({ machine, source, taken, onClose }) => {
+  const [name, setName] = React.useState(() => source.defaultName(taken));
   const [note, setNote] = React.useState('');
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState<string | undefined>(undefined);
-  const nameOk = NAME_RE.test(name) && name.length <= 63;
+  const nameOk = NAME_RE.test(name) && name.length <= source.nameMax;
   const dup = taken.includes(name);
   const run = () => {
     setBusy(true);
     setError(undefined);
-    createSnapshot(ns, vm, name, note)
+    source
+      .take(name, note)
       .then(onClose)
       .catch((e: unknown) => {
         setError(errorMessage(e));
@@ -64,7 +106,7 @@ const TakeModal: React.FC<{
   return (
     <ContentModal
       variant="small"
-      title={`Take a snapshot of ${vm}`}
+      title={`Take a snapshot of ${machine}`}
       onClose={onClose}
       dataTestId="ceamls-snapshot-take"
       error={error}
@@ -131,28 +173,27 @@ const TakeModal: React.FC<{
 };
 
 const RestoreModal: React.FC<{
-  ns: string;
-  vm: string;
-  snapshot: VirtualMachineSnapshotKind;
-  running: boolean;
+  machine: string;
+  source: SnapshotSource;
+  snapshot: SnapshotItem;
   onStart: () => void;
   onDone: (error?: string) => void;
   onClose: () => void;
-}> = ({ ns, vm, snapshot, running, onStart, onDone, onClose }) => {
+}> = ({ machine, source, snapshot, onStart, onDone, onClose }) => {
   const [typed, setTyped] = React.useState('');
-  const t = when(snapshot);
-  const name = snapshot.metadata?.name ?? '';
+  const t = snapshot.taken;
   const run = () => {
     onStart();
     onClose();
-    restoreSnapshot(ns, vm, name, running)
+    source
+      .restore(snapshot.id)
       .then(() => onDone())
       .catch((e: unknown) => onDone(errorMessage(e)));
   };
   return (
     <ContentModal
       variant="small"
-      title={`Restore ${name}?`}
+      title={`Restore ${snapshot.name}?`}
       titleIconVariant="warning"
       onClose={onClose}
       dataTestId="ceamls-snapshot-restore"
@@ -160,24 +201,21 @@ const RestoreModal: React.FC<{
         <Form
           onSubmit={(e) => {
             e.preventDefault();
-            if (typed === vm) {
+            if (typed === machine) {
               run();
             }
           }}
         >
           <Content component="p">
-            The disk goes back to {t ? <Timestamp date={new Date(t)} /> : 'the snapshot'}.
-            Everything written since then is lost.{' '}
-            {running
-              ? 'The machine stops for the restore, and starts again when it is done. About two minutes.'
-              : 'The machine stays stopped. About a minute.'}
+            The disk goes back to {t ? <Timestamp date={new Date(t)} /> : 'the snapshot'}.{' '}
+            {source.words.restoreWarning}
           </Content>
           <FormGroup label="Type the machine's name to continue" fieldId="ceamls-restore-confirm">
             <TextInput
               id="ceamls-restore-confirm"
               value={typed}
               onChange={(_e, v) => setTyped(v)}
-              placeholder={vm}
+              placeholder={machine}
               aria-label="The machine's name"
             />
           </FormGroup>
@@ -188,7 +226,7 @@ const RestoreModal: React.FC<{
           label: 'Restore',
           onClick: run,
           variant: 'danger',
-          isDisabled: typed !== vm,
+          isDisabled: typed !== machine,
           dataTestId: 'ceamls-snapshot-restore-confirm',
         },
         { label: 'Cancel', onClick: onClose, variant: 'link' },
@@ -197,26 +235,25 @@ const RestoreModal: React.FC<{
   );
 };
 
-type Props = {
-  ns: string;
-  vm: string;
-  running: boolean;
+type PanelProps = {
+  /** The machine's name, as the person knows it. */
+  machine: string;
+  source: SnapshotSource;
   /** The page is told while a restore runs, so it can show "Restoring". */
   onRestoring: (restoring: boolean) => void;
 };
 
-const SnapshotsCard: React.FC<Props> = ({ ns, vm, running, onRestoring }) => {
-  const [snapshots, loaded, loadError] = useSnapshots(ns, vm);
+export const SnapshotsPanel: React.FC<PanelProps> = ({ machine, source, onRestoring }) => {
+  const { items, loaded, loadError } = source;
   const [take, setTake] = React.useState(false);
-  const [toRestore, setToRestore] = React.useState<VirtualMachineSnapshotKind | undefined>(
-    undefined,
-  );
-  const [toDelete, setToDelete] = React.useState<VirtualMachineSnapshotKind | undefined>(undefined);
+  const [toRestore, setToRestore] = React.useState<SnapshotItem | undefined>(undefined);
+  const [toDelete, setToDelete] = React.useState<SnapshotItem | undefined>(undefined);
   const [restoring, setRestoring] = React.useState(false);
   const [note, setNote] = React.useState<{ ok: boolean; text: string } | undefined>(undefined);
-  const names = snapshots.map((s) => s.metadata?.name ?? '');
-  const full = snapshots.length >= SNAPSHOT_CAP;
-  const anyBusy = snapshots.some((s) => snapshotState(s).tone === 'wait');
+  const names = items.map((s) => s.name);
+  const full = items.length >= SNAPSHOT_CAP;
+  const anyBusy = items.some((s) => s.state.tone === 'wait');
+  const blocked = source.restoreBlocked;
 
   const startRestore = () => {
     setRestoring(true);
@@ -226,16 +263,7 @@ const SnapshotsCard: React.FC<Props> = ({ ns, vm, running, onRestoring }) => {
   const endRestore = (error?: string) => {
     setRestoring(false);
     onRestoring(false);
-    setNote(
-      error
-        ? { ok: false, text: error }
-        : {
-            ok: true,
-            text: running
-              ? 'The disk is restored and the machine is starting.'
-              : 'The disk is restored.',
-          },
-    );
+    setNote(error ? { ok: false, text: error } : { ok: true, text: source.words.restored });
   };
 
   return (
@@ -258,7 +286,7 @@ const SnapshotsCard: React.FC<Props> = ({ ns, vm, running, onRestoring }) => {
         <CardTitle>
           Snapshots
           <Content component="small" className="pf-v6-u-ml-sm pf-v6-u-font-weight-normal">
-            {loaded ? `${snapshots.length} of ${SNAPSHOT_CAP}` : ''}
+            {loaded ? `${items.length} of ${SNAPSHOT_CAP}` : ''}
           </Content>
         </CardTitle>
       </CardHeader>
@@ -276,20 +304,15 @@ const SnapshotsCard: React.FC<Props> = ({ ns, vm, running, onRestoring }) => {
         )}
         {restoring && (
           <Alert variant="info" isInline title="Restoring" className="pf-v6-u-mb-md">
-            {running
-              ? 'The machine stops, the disk goes back to the snapshot, and the machine starts again. Stay on this page.'
-              : 'The disk goes back to the snapshot. Stay on this page.'}
+            {source.words.restoring}
           </Alert>
         )}
         {loadError ? (
           <Alert variant="warning" isInline isPlain title={errorMessage(loadError)} />
         ) : !loaded ? (
           <Content component="small">Loading…</Content>
-        ) : snapshots.length === 0 ? (
-          <Content component="p">
-            No snapshots. Take one before a risky change: an upgrade, a new driver, a script that
-            edits the system. Restore puts the disk back in about two minutes.
-          </Content>
+        ) : items.length === 0 ? (
+          <Content component="p">{source.words.empty}</Content>
         ) : (
           <Table variant="compact" aria-label="Snapshots" data-testid="ceamls-snapshots-table">
             <Thead>
@@ -302,47 +325,60 @@ const SnapshotsCard: React.FC<Props> = ({ ns, vm, running, onRestoring }) => {
               </Tr>
             </Thead>
             <Tbody>
-              {snapshots.map((s) => {
-                const st = snapshotState(s);
-                const t = when(s);
-                return (
-                  <Tr key={s.metadata?.uid ?? s.metadata?.name}>
-                    <Td dataLabel="Name">{s.metadata?.name}</Td>
-                    <Td dataLabel="Taken">{t ? <Timestamp date={new Date(t)} /> : '—'}</Td>
-                    <Td dataLabel="State">
-                      <VmStateLabel
-                        state={{ word: st.word, tone: st.tone, busy: st.tone === 'wait' }}
-                      />
-                      {st.detail ? <Content component="small">{st.detail}</Content> : null}
-                    </Td>
-                    <Td dataLabel="Note">{s.metadata?.annotations?.[SNAPSHOT_NOTE] ?? ''}</Td>
-                    <Td isActionCell modifier="nowrap">
-                      <Button
-                        variant="link"
-                        isInline
-                        onClick={() => setToRestore(s)}
-                        isDisabled={st.tone !== 'ok' || restoring || anyBusy}
-                        data-testid="ceamls-snapshot-restore-button"
-                      >
-                        Restore
-                      </Button>
-                      <Button
-                        variant="link"
-                        isInline
-                        isDanger
-                        className="pf-v6-u-ml-md"
-                        onClick={() => setToDelete(s)}
-                        isDisabled={restoring || st.tone === 'wait'}
-                        data-testid="ceamls-snapshot-delete-button"
-                      >
-                        Delete
-                      </Button>
-                    </Td>
-                  </Tr>
-                );
-              })}
+              {items.map((s) => (
+                <Tr key={s.uid ?? s.id}>
+                  <Td dataLabel="Name">{s.name}</Td>
+                  <Td dataLabel="Taken">
+                    {s.taken ? <Timestamp date={new Date(s.taken)} /> : '—'}
+                  </Td>
+                  <Td dataLabel="State">
+                    <VmStateLabel
+                      state={{
+                        word: s.state.word,
+                        tone: s.state.tone,
+                        busy: s.state.tone === 'wait',
+                      }}
+                    />
+                    {s.state.detail ? <Content component="small">{s.state.detail}</Content> : null}
+                  </Td>
+                  <Td dataLabel="Note">{s.note ?? ''}</Td>
+                  <Td isActionCell modifier="nowrap">
+                    <Button
+                      variant="link"
+                      isInline
+                      onClick={() => setToRestore(s)}
+                      isDisabled={
+                        s.state.tone !== 'ok' || restoring || anyBusy || blocked !== undefined
+                      }
+                      data-testid="ceamls-snapshot-restore-button"
+                    >
+                      Restore
+                    </Button>
+                    <Button
+                      variant="link"
+                      isInline
+                      isDanger
+                      className="pf-v6-u-ml-md"
+                      onClick={() => setToDelete(s)}
+                      isDisabled={restoring || s.state.tone === 'wait'}
+                      data-testid="ceamls-snapshot-delete-button"
+                    >
+                      Delete
+                    </Button>
+                  </Td>
+                </Tr>
+              ))}
             </Tbody>
           </Table>
+        )}
+        {blocked && loaded && items.length > 0 && !restoring && (
+          <Content
+            component="small"
+            className="pf-v6-u-mt-sm"
+            data-testid="ceamls-snapshot-restore-blocked"
+          >
+            {blocked}
+          </Content>
         )}
         {full && (
           <Content component="small" className="pf-v6-u-mt-sm">
@@ -351,13 +387,14 @@ const SnapshotsCard: React.FC<Props> = ({ ns, vm, running, onRestoring }) => {
           </Content>
         )}
       </CardBody>
-      {take && <TakeModal ns={ns} vm={vm} taken={names} onClose={() => setTake(false)} />}
+      {take && (
+        <TakeModal machine={machine} source={source} taken={names} onClose={() => setTake(false)} />
+      )}
       {toRestore && (
         <RestoreModal
-          ns={ns}
-          vm={vm}
+          machine={machine}
+          source={source}
           snapshot={toRestore}
-          running={running}
           onStart={startRestore}
           onDone={endRestore}
           onClose={() => setToRestore(undefined)}
@@ -368,17 +405,63 @@ const SnapshotsCard: React.FC<Props> = ({ ns, vm, running, onRestoring }) => {
           title="Delete snapshot?"
           body={
             <>
-              This deletes the snapshot <strong>{toDelete.metadata?.name}</strong>. The
-              machine&apos;s disk is not changed.
+              This deletes the snapshot <strong>{toDelete.name}</strong>. The machine&apos;s disk is
+              not changed.
             </>
           }
           confirmLabel="Delete"
-          onConfirm={() => deleteSnapshot(ns, toDelete.metadata?.name ?? '')}
+          onConfirm={() => source.remove(toDelete.id)}
           onClose={() => setToDelete(undefined)}
         />
       )}
     </Card>
   );
+};
+
+type Props = {
+  ns: string;
+  vm: string;
+  running: boolean;
+  /** The page is told while a restore runs, so it can show "Restoring". */
+  onRestoring: (restoring: boolean) => void;
+};
+
+/** The snapshots of a virtual machine: VirtualMachineSnapshot objects, restored by KubeVirt. */
+const SnapshotsCard: React.FC<Props> = ({ ns, vm, running, onRestoring }) => {
+  const [snapshots, loaded, loadError] = useSnapshots(ns, vm);
+  const source: SnapshotSource = {
+    items: snapshots.map((s) => ({
+      id: s.metadata?.name ?? '',
+      name: s.metadata?.name ?? '',
+      uid: s.metadata?.uid,
+      taken: s.status?.creationTime ?? s.metadata?.creationTimestamp,
+      note: s.metadata?.annotations?.[SNAPSHOT_NOTE],
+      state: snapshotState(s),
+    })),
+    loaded,
+    loadError,
+    defaultName: (taken) => defaultSnapshotName(vm, taken),
+    nameMax: 63,
+    take: (name, note) => createSnapshot(ns, vm, name, note),
+    restore: (id) => restoreSnapshot(ns, vm, id, running),
+    remove: (id) => deleteSnapshot(ns, id),
+    words: {
+      empty:
+        'No snapshots. Take one before a risky change: an upgrade, a new driver, a script that edits the system. Restore puts the disk back in about two minutes.',
+      restoreWarning: `Everything written since then is lost. ${
+        running
+          ? 'The machine stops for the restore, and starts again when it is done. About two minutes.'
+          : 'The machine stays stopped. About a minute.'
+      }`,
+      restoring: running
+        ? 'The machine stops, the disk goes back to the snapshot, and the machine starts again. Stay on this page.'
+        : 'The disk goes back to the snapshot. Stay on this page.',
+      restored: running
+        ? 'The disk is restored and the machine is starting.'
+        : 'The disk is restored.',
+    },
+  };
+  return <SnapshotsPanel machine={vm} source={source} onRestoring={onRestoring} />;
 };
 
 export default SnapshotsCard;

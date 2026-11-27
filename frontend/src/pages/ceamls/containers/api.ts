@@ -1,23 +1,29 @@
-// CEAMLS: the data behind the System containers pages, a trial for
-// administrators (planning/system_containers.md in the cluster repo).
+// CEAMLS: the data behind the System containers pages
+// (planning/system_containers.md in the cluster repo, "The objects of one
+// machine"). Every member of a project can make one.
 //
 // A system container is a pod that behaves like a machine: systemd, an SSH
-// server, root, and a disk that stays. It shares the kernel of its node, so
-// it uses GPUs the way a workbench does, and it starts in seconds.
+// server, root, and a disk that holds the whole machine. It shares the
+// kernel of its node, so it uses GPUs the way a workbench does, and it
+// starts in seconds.
 //
-// One machine is four objects in the project, all made here as the
+// One machine is these objects in the project, all made here as the
 // signed-in person:
-//   Deployment  sc-<name>                  one pod; 0 replicas is "stopped"
-//   PVC         sc-<name>-root             the machine's disk
-//   Secret      ceamls-ssh-keys-sc-<name>  the SSH keys (CEAMLS Cluster Admin fills it)
-// and, once for the project, a service account with the right to use the
-// security constraint `ceamls-system-container`. Only an administrator can
-// make that binding, which is what keeps the trial to administrators.
+//   Deployment      sc-<name>                  one pod; 0 replicas is "stopped"
+//   PVC             sc-<name>-root             the machine's disk
+//   Secret          ceamls-ssh-keys-sc-<name>  the SSH keys (CEAMLS Cluster Admin fills it)
+//   VolumeSnapshot  sc-<name>-<snapshot>       a snapshot of the disk, 5 at most
+// The pod runs as the service account `ceamls-system-container`, which has
+// the right to use the security constraint of the same name. CEAMLS Cluster
+// Admin makes the account and its RoleBinding with the project: a member
+// cannot make a RoleBinding. The `ceamls` command makes the same objects
+// (cluster repo: cli/src/cmd/containers.rs). Change the two together.
 import * as React from 'react';
 import {
   k8sCreateResource,
   k8sDeleteResource,
   k8sGetResource,
+  k8sListResourceItems,
   k8sPatchResource,
 } from '@openshift/dynamic-plugin-sdk-utils';
 import type { K8sModelCommon, K8sResourceCommon } from '@openshift/dynamic-plugin-sdk-utils';
@@ -29,6 +35,7 @@ import type { CustomWatchK8sResult } from '#~/types';
 import { ResourceQuotaModel, SecretModel } from '#~/pages/ceamls/vms/models';
 import type { ResourceQuotaKind } from '#~/pages/ceamls/vms/types';
 import {
+  SNAPSHOT_NOTE,
   SSH_KEYS_SECRET,
   SSH_PEOPLE_ANNO,
   VM_LABEL,
@@ -37,8 +44,8 @@ import {
   secretKeyName,
   vmSecretName,
 } from '#~/pages/ceamls/vms/api';
-import type { SecretKind, VmState } from '#~/pages/ceamls/vms/api';
-import type { DeploymentKind, PodKind, PvcKind } from './types';
+import type { SecretKind, SnapshotState, VmState } from '#~/pages/ceamls/vms/api';
+import type { DeploymentKind, PodKind, PvcKind, VolumeSnapshotKind } from './types';
 
 export const DeploymentModel: K8sModelCommon = {
   apiVersion: 'v1',
@@ -53,32 +60,38 @@ const PvcModel: K8sModelCommon = {
   plural: 'persistentvolumeclaims',
 };
 
-const ServiceAccountModel: K8sModelCommon = {
+const VolumeSnapshotModel: K8sModelCommon = {
   apiVersion: 'v1',
-  kind: 'ServiceAccount',
-  plural: 'serviceaccounts',
-};
-
-const RoleBindingModel: K8sModelCommon = {
-  apiVersion: 'v1',
-  apiGroup: 'rbac.authorization.k8s.io',
-  kind: 'RoleBinding',
-  plural: 'rolebindings',
+  apiGroup: 'snapshot.storage.k8s.io',
+  kind: 'VolumeSnapshot',
+  plural: 'volumesnapshots',
 };
 
 /** On the Deployment and its pod: the name the person gave the machine. */
 export const CONTAINER_LABEL = 'ceamls.morgan.edu/system-container';
 const IMAGE_LABEL = 'ceamls.morgan.edu/image';
-/** The service account of every system container in a project, and its constraint. */
+/**
+ * The service account of every system container in a project, and its
+ * constraint. CEAMLS Cluster Admin makes the account, and the RoleBinding
+ * `ceamls-system-container-scc` that lets it use the constraint, with the
+ * project.
+ */
 const SERVICE_ACCOUNT = 'ceamls-system-container';
 const SCC = 'ceamls-system-container';
-const SCC_ROLE = 'ceamls-system-container-scc';
 /** crun 1.31 on the nodes (gitops/machineconfig in the cluster repo). */
 const RUNTIME_CLASS = 'ceamls-userns';
 const DISK_CLASS = 'ceph-safe';
+const SNAPSHOT_CLASS = 'ceph-rbd-snapshot';
 /** A share of a GPU, the unit a workbench takes too (four shares on each card). */
 export const GPU = 'nvidia.com/gpu';
 const MACHINE = 'machine';
+
+/** The docs page on system containers. */
+export const CONTAINERS_DOC_URL =
+  'https://console.apps.ceamls.morgan.edu/docs/guides/system-containers/';
+/** The docs page that says what a virtual machine can do that a system container cannot. */
+export const CONTAINERS_OR_VMS_DOC_URL =
+  'https://console.apps.ceamls.morgan.edu/docs/guides/system-containers-or-vms/';
 
 export type ContainerImage = {
   name: string;
@@ -101,6 +114,7 @@ export const IMAGES: ContainerImage[] = [
 /** The object names of a machine. */
 export const deploymentName = (name: string): string => `sc-${name}`;
 const diskName = (name: string): string => `sc-${name}-root`;
+const snapshotPrefix = (name: string): string => `sc-${name}-`;
 /** The keys Secret, named like a VM's so that CEAMLS Cluster Admin keeps it. */
 const keysSecretName = (name: string): string => vmSecretName(deploymentName(name));
 
@@ -208,12 +222,25 @@ const BAD_WAITS = [
   'RunContainerError',
 ];
 
-const plainQuota = (message: string): string => {
+/**
+ * Why the cluster did not make the machine's pod, in the project's words.
+ * The message comes from the Deployment (its ReplicaFailure condition).
+ */
+const plainFailure = (message: string): string => {
   if (/exceeded quota/.test(message)) {
     if (/nvidia\.com\/gpu/.test(message)) {
       return 'The project has no GPU share free for this machine. Stop a workbench or a machine that holds one.';
     }
     return 'The project has no CPU or memory left for this machine. Stop a workbench or a machine.';
+  }
+  // CEAMLS Cluster Admin makes the service account and its right to the
+  // constraint for every project; a member cannot. The Deployment tries
+  // again by itself, so the machine starts when they are in place.
+  if (new RegExp(`serviceaccount "?${SERVICE_ACCOUNT}"? not found`).test(message)) {
+    return `This project has no service account ${SERVICE_ACCOUNT}, which a system container runs as. CEAMLS Cluster Admin makes it for every project. Ask an administrator to check the project. The machine starts by itself when the account is there.`;
+  }
+  if (/not usable by user or serviceaccount/.test(message)) {
+    return `The service account ${SERVICE_ACCOUNT} of this project may not use the security constraint ${SCC}. CEAMLS Cluster Admin gives every project that right. Ask an administrator to check the project. The machine starts by itself when the right is there.`;
   }
   return message;
 };
@@ -243,7 +270,7 @@ export const containerState = (
           word: 'Not running',
           tone: 'bad',
           busy: false,
-          detail: plainQuota(failure.message ?? ''),
+          detail: plainFailure(failure.message ?? ''),
         }
       : { word: 'Starting', tone: 'wait', busy: true };
   }
@@ -300,23 +327,32 @@ export type NewContainer = {
 };
 
 /**
- * The directories that live on the machine's disk. The first start copies
- * each one from the image. A pod cannot have a volume as its root directory,
- * so a directory that a person makes directly under / is not on the disk;
- * /data is there for that, and the image warns at login about any other.
+ * Where the pod mounts the machine's disk, and the annotation that asks the
+ * node to make that disk the root directory of the machine. A pod cannot
+ * mount a volume at /, so a hook on the node moves the disk there before
+ * the machine starts (cluster repo: scripts/templates/ceamls-root-on-volume.sh).
+ * Everything in the machine is then on the disk. The `ceamls` command
+ * builds the same pod (cluster repo: cli/src/cmd/containers.rs): change
+ * both together.
  */
-const SYSTEM_DIRS = ['usr', 'etc', 'var', 'home', 'root', 'opt', 'srv', 'mnt', 'media', 'data'];
+const ROOT_MOUNT = '/.ceamls-root';
+const ROOT_ANNO = 'ceamls.morgan.edu/root-on-volume';
 
-// A directory is copied when the disk does not have it yet, so a directory
-// added to the list later reaches an older disk too. Without the marker the
-// first copy did not finish, and every directory is copied again.
+// The first start copies the image to the disk. The loop copies each
+// top-level entry that the disk lacks, so a disk from before 2026-11-27,
+// which held a fixed list of directories, gets the rest. Without the marker
+// the copy did not finish and runs again.
 const SEED_SCRIPT = `set -e
-for d in ${SYSTEM_DIRS.join(' ')}; do
-  if [ -e /disk/.ceamls-seeded ] && [ -e "/disk/$d" ]; then continue; fi
-  rm -rf "/disk/$d"
-  if [ -d "/$d" ]; then cp -a "/$d" /disk/; else mkdir "/disk/$d"; fi
-done
-touch /disk/.ceamls-seeded
+if [ ! -e /disk/.ceamls-root-seeded ]; then
+  for e in /* /.[!.]*; do
+    [ -e "$e" ] || [ -L "$e" ] || continue
+    case "$e" in /disk|/proc|/sys|/dev|/run|/tmp) continue ;; esac
+    [ -e "/disk$e" ] || [ -L "/disk$e" ] || cp -ax "$e" /disk/
+  done
+  mkdir -p /disk/proc /disk/sys /disk/dev /disk/run /disk/tmp
+  chmod 1777 /disk/tmp
+  touch /disk/.ceamls-root-seeded
+fi
 `;
 
 export const newDeployment = (ns: string, form: NewContainer, owner: string): DeploymentKind => {
@@ -347,7 +383,7 @@ export const newDeployment = (ns: string, form: NewContainer, owner: string): De
       template: {
         metadata: {
           labels,
-          annotations: { 'openshift.io/required-scc': SCC },
+          annotations: { 'openshift.io/required-scc': SCC, [ROOT_ANNO]: 'true' },
         },
         spec: {
           serviceAccountName: SERVICE_ACCOUNT,
@@ -394,20 +430,21 @@ export const newDeployment = (ns: string, form: NewContainer, owner: string): De
                 allowPrivilegeEscalation: true,
                 capabilities: { add: ['SYS_CHROOT', 'AUDIT_WRITE', 'SETFCAP'] },
               },
-              // Ready when systemd has finished the boot.
+              // Ready when systemd has finished the boot, on the disk and
+              // not on the image (a node without the hook).
               readinessProbe: {
                 exec: {
                   command: [
                     '/bin/sh',
                     '-c',
-                    'systemctl is-system-running | grep -qE "running|degraded"',
+                    `! mountpoint -q ${ROOT_MOUNT} && systemctl is-system-running | grep -qE "running|degraded"`,
                   ],
                 },
                 periodSeconds: 3,
               },
               resources: { requests: amounts, limits: amounts },
               volumeMounts: [
-                ...SYSTEM_DIRS.map((d) => ({ name: 'root', mountPath: `/${d}`, subPath: d })),
+                { name: 'root', mountPath: ROOT_MOUNT },
                 { name: 'ssh', mountPath: '/etc/ceamls/ssh', readOnly: true },
                 { name: 'shm', mountPath: '/dev/shm' },
               ],
@@ -445,23 +482,6 @@ const ensure = async <T extends K8sResourceCommon>(
   }
 };
 
-/** The project's service account for system containers, with its constraint. */
-const ensureAccess = async (ns: string): Promise<void> => {
-  await ensure(ServiceAccountModel, {
-    apiVersion: 'v1',
-    kind: 'ServiceAccount',
-    metadata: { name: SERVICE_ACCOUNT, namespace: ns },
-    automountServiceAccountToken: false,
-  });
-  await ensure(RoleBindingModel, {
-    apiVersion: 'rbac.authorization.k8s.io/v1',
-    kind: 'RoleBinding',
-    metadata: { name: SCC_ROLE, namespace: ns },
-    roleRef: { apiGroup: 'rbac.authorization.k8s.io', kind: 'ClusterRole', name: SCC_ROLE },
-    subjects: [{ kind: 'ServiceAccount', name: SERVICE_ACCOUNT, namespace: ns }],
-  });
-};
-
 const owned = (d: DeploymentKind) => [
   {
     apiVersion: 'apps/v1',
@@ -476,7 +496,6 @@ export const createContainer = async (
   form: NewContainer,
   owner: string,
 ): Promise<void> => {
-  await ensureAccess(ns);
   const made = await k8sCreateResource<DeploymentKind>({
     model: DeploymentModel,
     resource: newDeployment(ns, form, owner),
@@ -533,7 +552,7 @@ export const createContainer = async (
   }
 };
 
-/** Deletes the machine. Its disk and its keys Secret go with it. */
+/** Deletes the machine. Its disk, its keys Secret and its snapshots go with it: the Deployment owns them. */
 export const deleteContainer = (ns: string, name: string): Promise<unknown> =>
   k8sDeleteResource({
     model: DeploymentModel,
@@ -576,13 +595,239 @@ export const shellSocketUrl = (ns: string, pod: string): string =>
     '/usr/local/bin/ceamls-shell',
   )}&stdin=true&stdout=true&stderr=true&tty=true`;
 
-/** SSH from a computer with `oc` signed in: the connection goes through the cluster API. */
-export const sshLine = (ns: string, name: string, user: string): string =>
-  `ssh -o ProxyCommand="oc -n ${ns} exec -i deployment/${deploymentName(
-    name,
-  )} -c ${MACHINE} -- nc 127.0.0.1 22" ${user}@${name}`;
+/**
+ * SSH from a computer with the `ceamls` command signed in. The command
+ * forwards a port to port 22 of the pod through the cluster API, and signs
+ * in as the image's user.
+ */
+export const sshCommand = (ns: string, name: string): string =>
+  `ceamls system-container ssh ${name} -p ${ns}`;
 
 export const diskOf = async (ns: string, name: string): Promise<string | undefined> =>
   k8sGetResource<PvcKind>({ model: PvcModel, queryOptions: { name: diskName(name), ns } })
     .then((p) => p.spec.resources.requests.storage)
     .catch(() => undefined);
+
+// -- usage ------------------------------------------------------------------------
+
+/**
+ * The Prometheus queries of the Usage card. A pod of the Deployment is
+ * named sc-<name>-<hash>-<id>. The pattern takes exactly those two parts,
+ * so the machine `a` does not count the pods of a machine `a-b`.
+ */
+export const usageQueries = (
+  ns: string,
+  name: string,
+): { cpu: string; memory: string; diskUsed: string; diskSize: string } => {
+  const pod = `{namespace="${ns}",pod=~"${deploymentName(
+    name,
+  )}-[a-z0-9]+-[a-z0-9]+",container="${MACHINE}"}`;
+  const disk = `{namespace="${ns}",persistentvolumeclaim="${diskName(name)}"}`;
+  return {
+    cpu: `sum(rate(container_cpu_usage_seconds_total${pod}[5m]))`,
+    memory: `sum(container_memory_working_set_bytes${pod})`,
+    diskUsed: `max(kubelet_volume_stats_used_bytes${disk})`,
+    diskSize: `max(kubelet_volume_stats_capacity_bytes${disk})`,
+  };
+};
+
+// -- snapshots --------------------------------------------------------------------
+
+/** The snapshots of one machine, newest first. */
+export const useContainerSnapshots = (
+  ns: string,
+  name: string,
+): [VolumeSnapshotKind[], boolean, Error | undefined] => {
+  const [all, loaded, error] = useK8sWatchResourceList<VolumeSnapshotKind[]>(
+    React.useMemo(
+      () => ({
+        isList: true,
+        groupVersionKind: groupVersionKind(VolumeSnapshotModel),
+        namespace: ns,
+        selector: { matchLabels: { [CONTAINER_LABEL]: name } },
+      }),
+      [ns, name],
+    ),
+    VolumeSnapshotModel,
+  );
+  const sorted = React.useMemo(
+    () =>
+      all.toSorted(
+        (a, b) =>
+          Date.parse(b.metadata?.creationTimestamp ?? '') -
+          Date.parse(a.metadata?.creationTimestamp ?? ''),
+      ),
+    [all],
+  );
+  return [sorted, loaded, error];
+};
+
+/** The name the person gave a snapshot: the object's name without `sc-<name>-`. */
+export const snapshotName = (machine: string, s: VolumeSnapshotKind): string => {
+  const full = s.metadata?.name ?? '';
+  const prefix = snapshotPrefix(machine);
+  return full.startsWith(prefix) ? full.slice(prefix.length) : full;
+};
+
+/** A snapshot can be restored when the cluster says it is ready to use. */
+export const containerSnapshotState = (s: VolumeSnapshotKind): SnapshotState => {
+  if (s.metadata?.deletionTimestamp) {
+    return { word: 'Deleting', tone: 'wait' };
+  }
+  if (s.status?.readyToUse) {
+    return { word: 'Ready', tone: 'ok' };
+  }
+  if (s.status?.error) {
+    return { word: 'Failed', tone: 'bad', detail: s.status.error.message };
+  }
+  return { word: 'Taking', tone: 'wait' };
+};
+
+/** Takes a snapshot of the machine's disk. `snapshot` is the name the person gave it. */
+export const createContainerSnapshot = (
+  ns: string,
+  machine: DeploymentKind,
+  snapshot: string,
+  note: string,
+): Promise<VolumeSnapshotKind> => {
+  const name = containerName(machine);
+  return k8sCreateResource<VolumeSnapshotKind>({
+    model: VolumeSnapshotModel,
+    resource: {
+      apiVersion: 'snapshot.storage.k8s.io/v1',
+      kind: 'VolumeSnapshot',
+      metadata: {
+        name: `${snapshotPrefix(name)}${snapshot}`,
+        namespace: ns,
+        labels: { [CONTAINER_LABEL]: name },
+        ...(note.trim() ? { annotations: { [SNAPSHOT_NOTE]: note.trim() } } : {}),
+        ownerReferences: owned(machine),
+      },
+      spec: {
+        volumeSnapshotClassName: SNAPSHOT_CLASS,
+        source: { persistentVolumeClaimName: diskName(name) },
+      },
+    },
+  });
+};
+
+/** Deletes a snapshot by the name of its object. */
+export const deleteContainerSnapshot = (ns: string, id: string): Promise<unknown> =>
+  k8sDeleteResource({ model: VolumeSnapshotModel, queryOptions: { name: id, ns } });
+
+const sleep = (ms: number) =>
+  new Promise<void>((r) => {
+    setTimeout(r, ms);
+  });
+
+const notFound = (e: unknown): boolean =>
+  e instanceof K8sStatusError && e.statusObject.code === 404;
+
+/** The machine's disk, or undefined when there is none. */
+const getDisk = (ns: string, name: string): Promise<PvcKind | undefined> =>
+  k8sGetResource<PvcKind>({ model: PvcModel, queryOptions: { name: diskName(name), ns } }).catch(
+    (e: unknown) => {
+      if (notFound(e)) {
+        return undefined;
+      }
+      throw e;
+    },
+  );
+
+/**
+ * Puts the disk back to a snapshot. A disk cannot go back in place, so the
+ * restore deletes the disk and makes it again from the snapshot, with the
+ * same name, size, label and owner. What was on the disk is gone. The
+ * machine must be stopped: a pod holds the disk, and the cluster does not
+ * delete a disk that a pod holds. `id` is the name of the snapshot object.
+ */
+export const restoreContainerSnapshot = async (
+  ns: string,
+  name: string,
+  id: string,
+): Promise<void> => {
+  const machine = await k8sGetResource<DeploymentKind>({
+    model: DeploymentModel,
+    queryOptions: { name: deploymentName(name), ns },
+  });
+  const pods = await k8sListResourceItems<PodKind>({
+    model: PodModel,
+    queryOptions: { ns, queryParams: { labelSelector: `${CONTAINER_LABEL}=${name}` } },
+  });
+  if ((machine.spec.replicas ?? 1) !== 0 || pods.length > 0) {
+    throw new Error('The machine is not stopped. Stop it, then restore the snapshot.');
+  }
+  const snapshot = await k8sGetResource<VolumeSnapshotKind>({
+    model: VolumeSnapshotModel,
+    queryOptions: { name: id, ns },
+  });
+  if (!snapshot.status?.readyToUse) {
+    throw new Error('The snapshot is not ready to use.');
+  }
+  // After a restore that failed half way there is no disk. The snapshot
+  // still knows the size.
+  const old = await getDisk(ns, name);
+  const size = old?.spec.resources.requests.storage ?? snapshot.status.restoreSize;
+  if (!size) {
+    throw new Error('The size of the disk is not known. Nothing was changed.');
+  }
+  if (old) {
+    await k8sDeleteResource({ model: PvcModel, queryOptions: { name: diskName(name), ns } });
+    let gone = false;
+    for (let i = 0; i < 60 && !gone; i += 1) {
+      await sleep(2000);
+      gone = (await getDisk(ns, name)) === undefined;
+    }
+    if (!gone) {
+      throw new Error(
+        'The cluster did not delete the old disk in two minutes, so the snapshot is not restored. Restore it again in a minute.',
+      );
+    }
+  }
+  const disk: PvcKind = {
+    apiVersion: 'v1',
+    kind: 'PersistentVolumeClaim',
+    metadata: {
+      name: diskName(name),
+      namespace: ns,
+      labels: { [CONTAINER_LABEL]: name },
+      ownerReferences: owned(machine),
+    },
+    spec: {
+      accessModes: ['ReadWriteOnce'],
+      storageClassName: DISK_CLASS,
+      resources: { requests: { storage: size } },
+      dataSource: { apiGroup: 'snapshot.storage.k8s.io', kind: 'VolumeSnapshot', name: id },
+    },
+  };
+  // The quota can count the old disk for a moment after it is gone. A
+  // project close to its storage limit then gets "exceeded quota", so try
+  // a few times.
+  for (let i = 0; ; i += 1) {
+    try {
+      await k8sCreateResource<PvcKind>({ model: PvcModel, resource: disk });
+      break;
+    } catch (e) {
+      if (i < 5 && e instanceof Error && /exceeded quota/.test(e.message)) {
+        await sleep(2000);
+      } else {
+        throw new Error(
+          `The old disk is deleted and the new one was not made: ${
+            e instanceof Error ? e.message : 'the request failed'
+          }. Restore the snapshot again.`,
+        );
+      }
+    }
+  }
+  // The storage class binds a disk at once, so "Bound" means the copy of
+  // the snapshot is there.
+  for (let i = 0; i < 90; i += 1) {
+    if ((await getDisk(ns, name))?.status?.phase === 'Bound') {
+      return;
+    }
+    await sleep(2000);
+  }
+  throw new Error(
+    'The new disk is not ready after three minutes. The cluster keeps trying to make it. You can start the machine: it waits for the disk.',
+  );
+};

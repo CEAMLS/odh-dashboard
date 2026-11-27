@@ -1,6 +1,11 @@
 // CEAMLS: what the machine uses: CPU, memory, disk traffic and network
 // traffic over the last hour (or 6 or 24), from the cluster's metrics
 // through the hub's Prometheus proxy. Loads after the page shows.
+//
+// The frame of the card, the tile, the chart and the read of one series
+// are exported: the Usage card of a system container
+// (containers/UsageCard.tsx) is made of the same parts with its own
+// queries.
 import * as React from 'react';
 import {
   Card,
@@ -24,7 +29,7 @@ import { formatBytes } from './api';
 export const SERIES_A = '#2b5aa8';
 export const SERIES_B = '#e07412';
 
-type Range = { label: string; seconds: number; step: number };
+export type Range = { label: string; seconds: number; step: number };
 
 const RANGES: Range[] = [
   { label: 'Last hour', seconds: 3600, step: 30 },
@@ -34,12 +39,12 @@ const RANGES: Range[] = [
 
 const REFRESH_MS = 30_000;
 
-type Point = { x: number; y: number };
+export type Point = { x: number; y: number };
 
 const toPoints = (values: PrometheusQueryRangeResultValue[]): Point[] =>
   values.map(([t, v]) => ({ x: t * 1000, y: Number(v) })).filter((p) => Number.isFinite(p.y));
 
-const last = (points: Point[]): number | undefined => points.at(-1)?.y;
+export const last = (points: Point[]): number | undefined => points.at(-1)?.y;
 
 /** Bytes per second as "1.2 MiB/s". */
 const rateText = (v: number | undefined): string => {
@@ -55,7 +60,7 @@ const rateText = (v: number | undefined): string => {
   return `${formatBytes(v)}/s`;
 };
 
-const useSeries = (
+export const useSeries = (
   active: boolean,
   ns: string,
   query: string,
@@ -76,7 +81,7 @@ const useSeries = (
 };
 
 /** A small area chart with a hover reading; no axes, the tile's number is the scale. */
-const Sparkline: React.FC<{
+export const Sparkline: React.FC<{
   series: { name: string; points: Point[]; color: string; text: (v: number) => string }[];
   title: string;
 }> = ({ series, title }) => {
@@ -138,7 +143,7 @@ const Sparkline: React.FC<{
   );
 };
 
-const Tile: React.FC<{
+export const Tile: React.FC<{
   title: string;
   big: string;
   small?: string;
@@ -192,6 +197,65 @@ const Tile: React.FC<{
   </div>
 );
 
+/** The range the person picked, and the end of the window in ms. */
+export type UsageView = { range: Range; end: number; index: number; pick: (index: number) => void };
+
+/**
+ * The window of the charts. Its end moves every 30 s while the machine
+ * runs, which re-reads every series. A stopped machine's charts stay as
+ * they are.
+ */
+export const useUsageView = (running: boolean): UsageView => {
+  const [index, pick] = React.useState(0);
+  const [end, setEnd] = React.useState(() => Date.now());
+  React.useEffect(() => {
+    if (!running) {
+      return undefined;
+    }
+    const id = setInterval(() => setEnd(Date.now()), REFRESH_MS);
+    return () => clearInterval(id);
+  }, [running]);
+  return { range: RANGES[index], end, index, pick };
+};
+
+/** The card around the tiles: the title, the range picker and the line under the charts. */
+export const UsageFrame: React.FC<{
+  view: UsageView;
+  running: boolean;
+  children: React.ReactNode;
+}> = ({ view, running, children }) => (
+  <Card>
+    <CardHeader
+      actions={{
+        actions: (
+          <FormSelect
+            value={String(view.index)}
+            onChange={(_e, v) => view.pick(Number(v))}
+            aria-label="Range"
+            id="ceamls-usage-range"
+            style={{ width: 'auto' }}
+          >
+            {RANGES.map((r, i) => (
+              <FormSelectOption key={r.label} value={String(i)} label={r.label} />
+            ))}
+          </FormSelect>
+        ),
+        hasNoOffset: true,
+      }}
+    >
+      <CardTitle>Usage</CardTitle>
+    </CardHeader>
+    <CardBody>
+      <Grid hasGutter>{children}</Grid>
+      <Content component="small" className="pf-v6-u-mt-sm">
+        {running
+          ? 'Updates every 30 seconds.'
+          : 'The machine is not running. The charts show its last run.'}
+      </Content>
+    </CardBody>
+  </Card>
+);
+
 type Props = {
   ns: string;
   name: string;
@@ -202,18 +266,8 @@ type Props = {
 };
 
 const UsageCard: React.FC<Props> = ({ ns, name, running, cpus, memoryBytes }) => {
-  const [rangeIndex, setRangeIndex] = React.useState(0);
-  const range = RANGES[rangeIndex];
-  // The end of the window moves every 30 s while the machine runs, which
-  // re-reads the six series. A stopped machine's charts stay as they are.
-  const [end, setEnd] = React.useState(() => Date.now());
-  React.useEffect(() => {
-    if (!running) {
-      return undefined;
-    }
-    const id = setInterval(() => setEnd(Date.now()), REFRESH_MS);
-    return () => clearInterval(id);
-  }, [running]);
+  const view = useUsageView(running);
+  const { range, end } = view;
 
   const sel = `{namespace="${ns}",name="${name}"}`;
   const q = (expr: string) => expr.replaceAll('$M', sel);
@@ -263,112 +317,83 @@ const UsageCard: React.FC<Props> = ({ ns, name, running, cpus, memoryBytes }) =>
   const memNow = last(mem);
 
   return (
-    <Card>
-      <CardHeader
-        actions={{
-          actions: (
-            <FormSelect
-              value={String(rangeIndex)}
-              onChange={(_e, v) => setRangeIndex(Number(v))}
-              aria-label="Range"
-              id="ceamls-usage-range"
-              style={{ width: 'auto' }}
-            >
-              {RANGES.map((r, i) => (
-                <FormSelectOption key={r.label} value={String(i)} label={r.label} />
-              ))}
-            </FormSelect>
-          ),
-          hasNoOffset: true,
-        }}
-      >
-        <CardTitle>Usage</CardTitle>
-      </CardHeader>
-      <CardBody>
-        <Grid hasGutter>
-          <GridItem md={6} xl={3}>
-            <Tile
-              title="CPU"
-              big={
-                cpuPct !== undefined
-                  ? `${cpuPct} %`
-                  : cpuNow !== undefined
-                  ? `${cpuNow.toFixed(2)} CPUs`
-                  : '—'
-              }
-              small={cpus ? `of ${cpus} ${cpus === 1 ? 'CPU' : 'CPUs'}` : undefined}
-            >
-              <Sparkline
-                title="CPU use"
-                series={[
-                  {
-                    name: 'CPU',
-                    points: cpuPoints,
-                    color: SERIES_A,
-                    text: (v) => (cpus ? `${Math.round(v)} %` : `${v.toFixed(2)} CPUs`),
-                  },
-                ]}
-              />
-            </Tile>
-          </GridItem>
-          <GridItem md={6} xl={3}>
-            <Tile
-              title="Memory"
-              big={memNow !== undefined ? formatBytes(memNow) : '—'}
-              small={memoryBytes ? `of ${formatBytes(memoryBytes)}` : undefined}
-            >
-              <Sparkline
-                title="Memory in use"
-                series={[{ name: 'Memory', points: mem, color: SERIES_A, text: formatBytes }]}
-              />
-            </Tile>
-          </GridItem>
-          <GridItem md={6} xl={3}>
-            <Tile
-              title="Disk"
-              big={rateText(last(read))}
-              small={`read · ${rateText(last(write))} write`}
-              legend={[
-                { color: SERIES_A, text: 'Read' },
-                { color: SERIES_B, text: 'Write' },
-              ]}
-            >
-              <Sparkline
-                title="Disk traffic"
-                series={[
-                  { name: 'Read', points: read, color: SERIES_A, text: rateText },
-                  { name: 'Write', points: write, color: SERIES_B, text: rateText },
-                ]}
-              />
-            </Tile>
-          </GridItem>
-          <GridItem md={6} xl={3}>
-            <Tile
-              title="Network"
-              big={rateText(last(rx))}
-              small={`in · ${rateText(last(tx))} out`}
-              legend={[
-                { color: SERIES_A, text: 'In' },
-                { color: SERIES_B, text: 'Out' },
-              ]}
-            >
-              <Sparkline
-                title="Network traffic"
-                series={[
-                  { name: 'In', points: rx, color: SERIES_A, text: rateText },
-                  { name: 'Out', points: tx, color: SERIES_B, text: rateText },
-                ]}
-              />
-            </Tile>
-          </GridItem>
-        </Grid>
-        <Content component="small" className="pf-v6-u-mt-sm">
-          {running
-            ? 'Updates every 30 seconds.'
-            : 'The machine is not running. The charts show its last run.'}
-        </Content>
-      </CardBody>
-    </Card>
+    <UsageFrame view={view} running={running}>
+      <GridItem md={6} xl={3}>
+        <Tile
+          title="CPU"
+          big={
+            cpuPct !== undefined
+              ? `${cpuPct} %`
+              : cpuNow !== undefined
+              ? `${cpuNow.toFixed(2)} CPUs`
+              : '—'
+          }
+          small={cpus ? `of ${cpus} ${cpus === 1 ? 'CPU' : 'CPUs'}` : undefined}
+        >
+          <Sparkline
+            title="CPU use"
+            series={[
+              {
+                name: 'CPU',
+                points: cpuPoints,
+                color: SERIES_A,
+                text: (v) => (cpus ? `${Math.round(v)} %` : `${v.toFixed(2)} CPUs`),
+              },
+            ]}
+          />
+        </Tile>
+      </GridItem>
+      <GridItem md={6} xl={3}>
+        <Tile
+          title="Memory"
+          big={memNow !== undefined ? formatBytes(memNow) : '—'}
+          small={memoryBytes ? `of ${formatBytes(memoryBytes)}` : undefined}
+        >
+          <Sparkline
+            title="Memory in use"
+            series={[{ name: 'Memory', points: mem, color: SERIES_A, text: formatBytes }]}
+          />
+        </Tile>
+      </GridItem>
+      <GridItem md={6} xl={3}>
+        <Tile
+          title="Disk"
+          big={rateText(last(read))}
+          small={`read · ${rateText(last(write))} write`}
+          legend={[
+            { color: SERIES_A, text: 'Read' },
+            { color: SERIES_B, text: 'Write' },
+          ]}
+        >
+          <Sparkline
+            title="Disk traffic"
+            series={[
+              { name: 'Read', points: read, color: SERIES_A, text: rateText },
+              { name: 'Write', points: write, color: SERIES_B, text: rateText },
+            ]}
+          />
+        </Tile>
+      </GridItem>
+      <GridItem md={6} xl={3}>
+        <Tile
+          title="Network"
+          big={rateText(last(rx))}
+          small={`in · ${rateText(last(tx))} out`}
+          legend={[
+            { color: SERIES_A, text: 'In' },
+            { color: SERIES_B, text: 'Out' },
+          ]}
+        >
+          <Sparkline
+            title="Network traffic"
+            series={[
+              { name: 'In', points: rx, color: SERIES_A, text: rateText },
+              { name: 'Out', points: tx, color: SERIES_B, text: rateText },
+            ]}
+          />
+        </Tile>
+      </GridItem>
+    </UsageFrame>
   );
 };
 

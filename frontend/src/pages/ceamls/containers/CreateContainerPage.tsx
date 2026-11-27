@@ -1,5 +1,5 @@
 // CEAMLS: the one-page form that makes a system container: a name, an
-// image, CPUs, memory, a disk and GPU shares. A trial for administrators.
+// image, CPUs, memory, a disk and GPU shares.
 import * as React from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
@@ -20,14 +20,29 @@ import {
   Radio,
   TextInput,
 } from '@patternfly/react-core';
+import { ExternalLinkAltIcon } from '@patternfly/react-icons';
 import { ApplicationsPage } from '@odh-dashboard/ui-core';
 import NumberInputWrapper from '@odh-dashboard/ui-core/components/NumberInputWrapper';
 import { getDisplayNameFromK8sResource } from '@odh-dashboard/k8s-core';
 import { ProjectDetailsContext } from '#~/pages/projects/ProjectDetailsContext';
 import { useUser } from '#~/redux/selectors';
 import { containerRoute, containersRoute } from '#~/pages/ceamls/routes';
-import { NAME_RE, errorMessage, formatBytes, useRoom } from '#~/pages/ceamls/vms/api';
-import { IMAGES, containerName, createContainer, useContainers, useGpuRoom } from './api';
+import {
+  NAME_RE,
+  PROFILE_DOC_URL,
+  errorMessage,
+  formatBytes,
+  useMyKeyInProject,
+  useRoom,
+} from '#~/pages/ceamls/vms/api';
+import {
+  CONTAINERS_DOC_URL,
+  IMAGES,
+  containerName,
+  createContainer,
+  useContainers,
+  useGpuRoom,
+} from './api';
 
 const CPU_MAX = 64;
 const MEMORY_MAX = 512;
@@ -46,6 +61,7 @@ const CreateContainerPage: React.FC = () => {
   const room = useRoom(ns);
   const gpuRoom = useGpuRoom(ns);
   const { username } = useUser();
+  const hasKey = useMyKeyInProject(ns);
 
   const [name, setName] = React.useState('');
   const [touched, setTouched] = React.useState(false);
@@ -252,7 +268,7 @@ const CreateContainerPage: React.FC = () => {
               <HelperText>
                 <HelperTextItem variant={diskError ? 'error' : 'default'}>
                   {diskError ??
-                    `Holds the system and your files: what you install stays over a stop and a start.${
+                    `The disk holds the whole machine: the system, what you install and your files. Everything on it stays over a stop and a start.${
                       room.diskFree !== undefined
                         ? ` The project has ${formatBytes(room.diskFree)} free.`
                         : ''
@@ -288,9 +304,28 @@ const CreateContainerPage: React.FC = () => {
           </FormGroup>
 
           <Content component="p">
-            Only you get SSH access, with the keys from your profile. The terminal on the
-            machine&apos;s page needs no key and no password.
+            Only you get SSH access at first, with the keys from your profile; a key you add later
+            reaches the machine within a minute. Add people on the machine&apos;s page. The terminal
+            on that page needs no key and no password.{' '}
+            <a href={CONTAINERS_DOC_URL} target="_blank" rel="noopener noreferrer">
+              About system containers <ExternalLinkAltIcon />
+            </a>
           </Content>
+
+          {hasKey === false && (
+            <Alert
+              variant="info"
+              isInline
+              title="Your profile has no SSH key"
+              data-testid="ceamls-no-ssh-key"
+            >
+              Run <code>ceamls ssh-key setup</code> on your computer, or add the key in My Account.
+              The machine gets it within a minute, also after it has started.{' '}
+              <a href={PROFILE_DOC_URL} target="_blank" rel="noopener noreferrer">
+                How to add a key
+              </a>
+            </Alert>
+          )}
 
           {error && (
             <Alert variant="danger" isInline title="The machine was not created">

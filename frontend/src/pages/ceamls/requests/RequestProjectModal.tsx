@@ -1,7 +1,8 @@
 // CEAMLS: the Request a project dialog. The person names the project,
-// says what it is for, names the PI and can ask for resources. An admin
-// turns the request into a project in CEAMLS Cluster Admin (the New
-// project form opens filled in from it) or denies it with a reason.
+// says what it is for, names the PI, can ask for resources, and says
+// whether the project needs virtual machines. An admin turns the request
+// into a project in CEAMLS Cluster Admin (the New project form opens filled
+// in from it) or denies it with a reason.
 import * as React from 'react';
 import {
   Content,
@@ -12,11 +13,14 @@ import {
   GridItem,
   HelperText,
   HelperTextItem,
+  Radio,
   TextArea,
   TextInput,
 } from '@patternfly/react-core';
+import { ExternalLinkAltIcon } from '@patternfly/react-icons';
 import { ContentModal } from '@odh-dashboard/ui-core';
 import { toApiError } from '#~/pages/ceamls/buckets/api';
+import { CONTAINERS_OR_VMS_DOC_URL } from '#~/pages/ceamls/containers/api';
 import { NAME_RE, requestProject, slugOf } from './api';
 import type { MyRequests, NewProjectRequest } from './api';
 
@@ -27,6 +31,7 @@ type Props = {
 };
 
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+const VM_REASON_MAX = 500;
 const today = (): string => new Date().toISOString().slice(0, 10);
 
 const RESOURCES: { key: keyof NewProjectRequest['quota']; label: string }[] = [
@@ -44,7 +49,11 @@ const RequestProjectModal: React.FC<Props> = ({ me, onSent, onClose }) => {
     pi: me?.you ?? '',
     endDate: '',
     quota: { gpu: '', cpu: '', memory: '', storage: '' },
+    needsVms: false,
   });
+  // The reason is kept while the person switches between No and Yes, and
+  // sent only with Yes.
+  const [vmReason, setVmReason] = React.useState('');
   // The short name follows the title until the person edits it.
   const [nameEdited, setNameEdited] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
@@ -71,7 +80,8 @@ const RequestProjectModal: React.FC<Props> = ({ me, onSent, onClose }) => {
     nameOk &&
     form.description.trim() !== '' &&
     EMAIL_RE.test(form.pi.trim()) &&
-    endOk;
+    endOk &&
+    (!form.needsVms || vmReason.trim() !== '');
 
   const send = () => {
     if (!ready || busy) {
@@ -79,7 +89,12 @@ const RequestProjectModal: React.FC<Props> = ({ me, onSent, onClose }) => {
     }
     setBusy(true);
     setError(undefined);
-    requestProject({ ...form, title, pi: form.pi.trim().toLowerCase() })
+    requestProject({
+      ...form,
+      title,
+      pi: form.pi.trim().toLowerCase(),
+      ...(form.needsVms ? { vmReason: vmReason.trim() } : {}),
+    })
       .then(() => {
         onSent();
         setSent(true);
@@ -261,6 +276,67 @@ const RequestProjectModal: React.FC<Props> = ({ me, onSent, onClose }) => {
               </HelperText>
             </FormHelperText>
           </FormGroup>
+          <FormGroup
+            label="Does this project need virtual machines?"
+            role="radiogroup"
+            isInline
+            fieldId="ceamls-rp-vms"
+          >
+            <Radio
+              id="ceamls-rp-vms-no"
+              name="ceamls-rp-vms"
+              label="No"
+              isChecked={!form.needsVms}
+              onChange={() => setForm((f) => ({ ...f, needsVms: false }))}
+              data-testid="ceamls-rp-vms-no"
+            />
+            <Radio
+              id="ceamls-rp-vms-yes"
+              name="ceamls-rp-vms"
+              label="Yes"
+              isChecked={form.needsVms}
+              onChange={() => setForm((f) => ({ ...f, needsVms: true }))}
+              data-testid="ceamls-rp-vms-yes"
+            />
+            <FormHelperText>
+              <HelperText>
+                <HelperTextItem>
+                  Most work that needs a machine runs in a system container, which starts in seconds
+                  and shares GPUs. A virtual machine is for the few things a system container cannot
+                  do.{' '}
+                  <a href={CONTAINERS_OR_VMS_DOC_URL} target="_blank" rel="noopener noreferrer">
+                    What a VM can do that a system container cannot <ExternalLinkAltIcon />
+                  </a>
+                </HelperTextItem>
+              </HelperText>
+            </FormHelperText>
+          </FormGroup>
+          {form.needsVms && (
+            <FormGroup
+              label="Why the project needs virtual machines"
+              isRequired
+              fieldId="ceamls-rp-vm-reason"
+            >
+              <TextArea
+                id="ceamls-rp-vm-reason"
+                value={vmReason}
+                onChange={(_e, v) => setVmReason(v)}
+                rows={3}
+                resizeOrientation="vertical"
+                isRequired
+                maxLength={VM_REASON_MAX}
+                data-testid="ceamls-rp-vm-reason"
+              />
+              <FormHelperText>
+                <HelperText>
+                  <HelperTextItem>
+                    What the work needs that a system container cannot do. Up to {VM_REASON_MAX}{' '}
+                    characters.
+                  </HelperTextItem>
+                </HelperText>
+              </FormHelperText>
+            </FormGroup>
+          )}
         </Form>
       }
     />

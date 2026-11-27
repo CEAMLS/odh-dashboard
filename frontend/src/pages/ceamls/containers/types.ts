@@ -67,6 +67,23 @@ export type PvcKind = K8sResourceCommon & {
     accessModes: string[];
     storageClassName?: string;
     resources: { requests: { storage: string } };
+    /** A disk made from a snapshot: the restore. */
+    dataSource?: { apiGroup: string; kind: string; name: string };
   };
   status?: { phase?: string };
+};
+
+/** A snapshot of a machine's disk (snapshot.storage.k8s.io/v1). */
+export type VolumeSnapshotKind = K8sResourceCommon & {
+  spec: {
+    volumeSnapshotClassName?: string;
+    source: { persistentVolumeClaimName?: string };
+  };
+  status?: {
+    readyToUse?: boolean;
+    creationTime?: string;
+    /** The size a disk made from the snapshot must have at least. */
+    restoreSize?: string;
+    error?: { time?: string; message?: string };
+  };
 };

@@ -34,7 +34,7 @@ export const vmRoute = (namespace: string, name: string): string =>
 export const vmConsoleRoute = (namespace: string, name: string): string =>
   `${vmRoute(namespace, name)}/console`;
 
-// System containers, a trial for administrators (planning/system_containers.md in the cluster repo).
+// System containers (planning/system_containers.md in the cluster repo).
 export const containersRootPath = '/system-containers';
 
 export const containersRoute = (namespace?: string): string =>

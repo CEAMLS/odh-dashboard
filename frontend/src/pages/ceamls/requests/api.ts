@@ -27,6 +27,9 @@ export type ProjectRequest = {
   pi: string;
   endDate: string | null;
   quota: RequestedQuota;
+  /** The person said the project needs virtual machines, and why. */
+  needsVms?: boolean;
+  vmReason?: string | null;
   time: string;
   status: 'pending' | 'denied';
   denyReason?: string | null;
@@ -52,6 +55,10 @@ export type NewProjectRequest = {
   pi: string;
   endDate: string;
   quota: Record<keyof RequestedQuota, string>;
+  /** Does the project need virtual machines? Nothing enforces it: an admin reads it. */
+  needsVms: boolean;
+  /** Why, in the person's words (up to 500 characters). Sent only with `needsVms: true`. */
+  vmReason?: string;
 };
 
 export const getMyRequests = (): Promise<MyRequests> => jsonCall<MyRequests>(BASE);

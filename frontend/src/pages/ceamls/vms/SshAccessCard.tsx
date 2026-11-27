@@ -1,7 +1,10 @@
 // CEAMLS: who may SSH into the machine. A machine starts with its maker on
 // the list; the PI, a member or an administrator of the project can be
 // added. Each person's keys come from their profile and reach a running
-// machine within a minute (planning/vm_pages.md section 12).
+// machine within a minute (planning/vm_pages.md section 12). The card
+// serves a virtual machine and a system container: the list is an
+// annotation on the VirtualMachine or on the Deployment, and the keys
+// Secret is named after that object in both cases.
 import * as React from 'react';
 import {
   Alert,
@@ -22,16 +25,17 @@ import {
 } from '@patternfly/react-core';
 import { CheckCircleIcon, ExclamationCircleIcon, PauseCircleIcon } from '@patternfly/react-icons';
 import { Table, Tbody, Td, Th, Thead, Tr } from '@patternfly/react-table';
+import type { K8sModelCommon, K8sResourceCommon } from '@openshift/dynamic-plugin-sdk-utils';
 import {
   errorMessage,
   secretKeyName,
-  shareVm,
+  shareSsh,
   sshPeople,
-  unshareVm,
+  unshareSsh,
   useDirectory,
   useVmKeys,
 } from './api';
-import type { VirtualMachineKind } from './types';
+import { VirtualMachineModel } from './models';
 
 type KeyState = { word: string; tone: 'ok' | 'wait' | 'bad' };
 
@@ -84,11 +88,20 @@ const KeyWord: React.FC<{ state: KeyState }> = ({ state }) => {
   );
 };
 
-type Props = { ns: string; vm: VirtualMachineKind; me: string };
+type Props = {
+  ns: string;
+  /** The object that carries the SSH list: the VirtualMachine, or the Deployment of a system container. */
+  machine: K8sResourceCommon;
+  /** The kind of that object, for the change to the list. */
+  model: K8sModelCommon;
+  me: string;
+};
 
-const SshAccessCard: React.FC<Props> = ({ ns, vm, me }) => {
-  const name = vm.metadata?.name ?? '';
-  const people = sshPeople(vm);
+const SshAccessCard: React.FC<Props> = ({ ns, machine, model, me }) => {
+  const name = machine.metadata?.name ?? '';
+  // Only a virtual machine can be from before the lists. Any other machine
+  // without the annotation has an empty list.
+  const people = sshPeople(machine) ?? (model.kind === VirtualMachineModel.kind ? undefined : []);
   const directory = useDirectory(ns);
   const inMachine = useVmKeys(ns, name);
   const [email, setEmail] = React.useState('');
@@ -180,7 +193,7 @@ const SshAccessCard: React.FC<Props> = ({ ns, vm, me }) => {
                           variant="link"
                           isInline
                           isDisabled={busy}
-                          onClick={() => run(unshareVm(ns, vm, p))}
+                          onClick={() => run(unshareSsh(model, ns, machine, p))}
                           data-testid={`ceamls-ssh-remove-${secretKeyName(p)}`}
                         >
                           Remove
@@ -198,7 +211,7 @@ const SshAccessCard: React.FC<Props> = ({ ns, vm, me }) => {
               onSubmit={(e) => {
                 e.preventDefault();
                 if (canAdd) {
-                  run(shareVm(ns, vm, who));
+                  run(shareSsh(model, ns, machine, who));
                 }
               }}
             >

@@ -95,6 +95,7 @@ export type PodLite = K8sResourceCommon & {
 export type WorkloadKind =
   | 'Workbench'
   | 'Virtual machine'
+  | 'System container'
   | 'Model deployment'
   | 'Pipeline server'
   | 'Other';
@@ -114,6 +115,7 @@ export type Workload = {
 const KIND_ORDER: WorkloadKind[] = [
   'Workbench',
   'Virtual machine',
+  'System container',
   'Model deployment',
   'Pipeline server',
   'Other',
@@ -126,6 +128,12 @@ const identify = (pod: PodLite): { name: string; kind: WorkloadKind } => {
   }
   if (labels['vm.kubevirt.io/name']) {
     return { name: labels['vm.kubevirt.io/name'], kind: 'Virtual machine' };
+  }
+  // The pod of a system container carries the name the person gave the
+  // machine (containers/api.ts, CONTAINER_LABEL). The label is spelled out
+  // here because this file has no React and that one does.
+  if (labels['ceamls.morgan.edu/system-container']) {
+    return { name: labels['ceamls.morgan.edu/system-container'], kind: 'System container' };
   }
   if (labels['serving.kserve.io/inferenceservice']) {
     return { name: labels['serving.kserve.io/inferenceservice'], kind: 'Model deployment' };
@@ -150,7 +158,7 @@ const identify = (pod: PodLite): { name: string; kind: WorkloadKind } => {
 
 /**
  * What holds the quota now: the pods that are not finished, as one row
- * per workbench, virtual machine or model deployment. The sum of the
+ * per workbench, virtual machine, system container or model deployment. The sum of the
  * rows is the "used" value of the quota.
  */
 export const workloads = (pods: PodLite[]): Workload[] => {

@@ -51,7 +51,7 @@ const pod = (
 });
 
 describe('workloads', () => {
-  it('makes one row per workbench, machine and deployment', () => {
+  it('makes one row per workbench, machine, system container and deployment', () => {
     const rows = workloads([
       pod(
         'nb-0',
@@ -65,6 +65,18 @@ describe('workloads', () => {
         'virt-launcher-vm1-abc',
         { 'vm.kubevirt.io/name': 'vm1' },
         { cpu: '500m', memory: '4Gi' },
+      ),
+      pod(
+        'sc-box-5587c8848c-l9gd2',
+        { 'ceamls.morgan.edu/system-container': 'box' },
+        { cpu: '4', memory: '16Gi', 'nvidia.com/gpu': '1' },
+        {
+          metadata: {
+            ownerReferences: [
+              { apiVersion: 'apps/v1', kind: 'ReplicaSet', name: 'sc-box-5587c8848c', uid: 'u' },
+            ],
+          },
+        },
       ),
       pod(
         'glm-0',
@@ -96,17 +108,19 @@ describe('workloads', () => {
     expect(rows.map((r) => [r.kind, r.name])).toEqual([
       ['Workbench', 'nb'],
       ['Virtual machine', 'vm1'],
+      ['System container', 'box'],
       ['Model deployment', 'glm'],
       ['Pipeline server', 'Pipeline server'],
       ['Other', 'web'],
     ]);
     expect(rows[0]).toMatchObject({ startedBy: 'kofi@morgan.edu', gpu: 1, cpu: 2 });
-    expect(rows[2]).toMatchObject({
+    expect(rows[2]).toMatchObject({ gpu: 1, cpu: 4 });
+    expect(rows[3]).toMatchObject({
       gpu: 8,
       cpu: 16,
       startedAt: Date.parse('2026-11-08T10:00:00Z'),
     });
-    expect(rows[3].cpu).toBe(0.5);
+    expect(rows[4].cpu).toBe(0.5);
   });
 
   it('keeps a pod that waits, with no start time', () => {

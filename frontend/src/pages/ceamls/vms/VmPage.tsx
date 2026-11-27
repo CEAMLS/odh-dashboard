@@ -34,6 +34,7 @@ import { useUser } from '#~/redux/selectors';
 import { envRoute, vmConsoleRoute, vmsRoute } from '#~/pages/ceamls/routes';
 import { ConfirmDeleteModal, Loading } from '#~/pages/ceamls/buckets/common';
 import { vmLoadsEnv } from './envVolumes';
+import { VirtualMachineModel } from './models';
 import {
   VM_TUTORIAL_URL,
   agentUp,
@@ -443,7 +444,7 @@ const VmPage: React.FC = () => {
                 </Card>
               </GridItem>
               <GridItem span={12}>
-                <SshAccessCard ns={ns} vm={vm} me={me} />
+                <SshAccessCard ns={ns} machine={vm} model={VirtualMachineModel} me={me} />
               </GridItem>
               <GridItem span={12}>
                 <UsageCard

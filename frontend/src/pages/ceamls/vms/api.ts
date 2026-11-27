@@ -12,7 +12,11 @@ import {
   k8sUpdateResource,
   useK8sWatchResource,
 } from '@openshift/dynamic-plugin-sdk-utils';
-import type { K8sResourceCommon, WatchK8sResult } from '@openshift/dynamic-plugin-sdk-utils';
+import type {
+  K8sModelCommon,
+  K8sResourceCommon,
+  WatchK8sResult,
+} from '@openshift/dynamic-plugin-sdk-utils';
 import { K8sStatusError, isK8sStatus } from '@odh-dashboard/k8s-core';
 import { groupVersionKind } from '#~/api/k8sUtils';
 import { EventModel, PodModel } from '#~/api/models';
@@ -165,9 +169,14 @@ const splitList = (raw: string | undefined): string[] =>
     .map((p) => p.trim().toLowerCase())
     .filter(Boolean);
 
-/** The people on a machine's SSH list; undefined for a machine without one (made before 2026-11-08). */
-export const sshPeople = (vm: VirtualMachineKind): string[] | undefined => {
-  const raw = vm.metadata?.annotations?.[SSH_PEOPLE_ANNO];
+/**
+ * The people on a machine's SSH list; undefined for a machine without one
+ * (a virtual machine made before 2026-11-08). The list is an annotation on
+ * the machine's object: a VirtualMachine, or the Deployment of a system
+ * container.
+ */
+export const sshPeople = (machine: K8sResourceCommon): string[] | undefined => {
+  const raw = machine.metadata?.annotations?.[SSH_PEOPLE_ANNO];
   if (raw === undefined) {
     return undefined;
   }
@@ -231,9 +240,14 @@ export const kickKeySync = async (ns: string): Promise<void> => {
   }
 };
 
-const setSshPeople = (ns: string, name: string, people: string[]): Promise<VirtualMachineKind> =>
-  k8sPatchResource<VirtualMachineKind>({
-    model: VirtualMachineModel,
+const setSshPeople = (
+  model: K8sModelCommon,
+  ns: string,
+  name: string,
+  people: string[],
+): Promise<K8sResourceCommon> =>
+  k8sPatchResource<K8sResourceCommon>({
+    model,
     queryOptions: { name, ns },
     patches: [
       {
@@ -244,29 +258,40 @@ const setSshPeople = (ns: string, name: string, people: string[]): Promise<Virtu
     ],
   });
 
-/** Put a person on the machine's SSH list, and have the keys copied now. */
-export const shareVm = async (ns: string, vm: VirtualMachineKind, email: string): Promise<void> => {
-  const name = vm.metadata?.name ?? '';
-  const people = sshPeople(vm) ?? [];
+/**
+ * Put a person on a machine's SSH list, and have the keys copied now.
+ * `model` is the kind of the machine's object: VirtualMachineModel for a
+ * virtual machine, the Deployment model for a system container.
+ */
+export const shareSsh = async (
+  model: K8sModelCommon,
+  ns: string,
+  machine: K8sResourceCommon,
+  email: string,
+): Promise<void> => {
+  const name = machine.metadata?.name ?? '';
+  const people = sshPeople(machine) ?? [];
   const who = email.trim().toLowerCase();
   if (!people.includes(who)) {
-    await setSshPeople(ns, name, [...people, who]);
+    await setSshPeople(model, ns, name, [...people, who]);
   }
   await kickKeySync(ns);
 };
 
-/** Take a person off the machine's SSH list. */
-export const unshareVm = async (
+/** Take a person off a machine's SSH list. */
+export const unshareSsh = async (
+  model: K8sModelCommon,
   ns: string,
-  vm: VirtualMachineKind,
+  machine: K8sResourceCommon,
   email: string,
 ): Promise<void> => {
-  const name = vm.metadata?.name ?? '';
+  const name = machine.metadata?.name ?? '';
   const who = email.trim().toLowerCase();
   await setSshPeople(
+    model,
     ns,
     name,
-    (sshPeople(vm) ?? []).filter((p) => p !== who),
+    (sshPeople(machine) ?? []).filter((p) => p !== who),
   );
   await kickKeySync(ns);
 };
@@ -594,7 +619,11 @@ export const useDirectory = (ns: string): Directory | undefined => {
   );
 };
 
-/** A machine's keys Secret, watched: who has a key in place. undefined while it loads or when absent. */
+/**
+ * A machine's keys Secret, watched: who has a key in place. undefined while
+ * it loads or when absent. `vm` is the name of the machine's object: the
+ * VirtualMachine, or the Deployment `sc-<name>` of a system container.
+ */
 export const useVmKeys = (ns: string, vm: string): string[] | undefined => {
   const [secret, loaded] = present(
     useK8sWatchResource<SecretKind>(
@@ -1376,13 +1405,17 @@ export const snapshotState = (s: VirtualMachineSnapshotKind): SnapshotState => {
   return { word: 'Taking', tone: 'wait' };
 };
 
-/** The default name: the machine and the date, with a number when the date is taken. */
+/**
+ * The default name: the machine and the date, with a number when the date
+ * is taken. With an empty `vm` the name is the date alone, for a system
+ * container, whose snapshot objects carry the machine's name already.
+ */
 export const defaultSnapshotName = (vm: string, taken: string[]): string => {
   const now = new Date();
   const pad = (n: number) => String(n).padStart(2, '0');
   // The local date, as the person sees it, not the UTC one.
   const date = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
-  const base = `${vm}-${date}`;
+  const base = vm ? `${vm}-${date}` : date;
   if (!taken.includes(base)) {
     return base;
   }
