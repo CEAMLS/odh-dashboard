@@ -26,6 +26,7 @@ import {
 } from '@patternfly/react-core';
 import { ExternalLinkAltIcon } from '@patternfly/react-icons';
 import { ApplicationsPage } from '@odh-dashboard/ui-core';
+import { getDisplayNameFromK8sResource } from '@odh-dashboard/k8s-core';
 import { ProjectDetailsContext } from '#~/pages/projects/ProjectDetailsContext';
 import { useUser } from '#~/redux/selectors';
 import { containersRoute } from '#~/pages/ceamls/routes';
@@ -33,6 +34,7 @@ import { ConfirmDeleteModal, Loading } from '#~/pages/ceamls/buckets/common';
 import { errorMessage, memoryBytesOf, sshPeople, useMyKeyInProject } from '#~/pages/ceamls/vms/api';
 import SshAccessCard from '#~/pages/ceamls/vms/SshAccessCard';
 import VmStateLabel from '#~/pages/ceamls/vms/VmState';
+import useConnections from '#~/pages/projects/screens/detail/connections/useConnections';
 import {
   CONTAINERS_DOC_URL,
   CONTAINERS_OR_VMS_DOC_URL,
@@ -77,11 +79,19 @@ const ContainerPage: React.FC = () => {
   const { username } = useUser();
   const me = username.toLowerCase();
   const machineVars = useMachineVars(ns, name);
+  const { data: projectConnections } = useConnections(ns);
+  // A connection by its title, as the Connections page shows it.
+  const connectionTitle = (n: string): string => {
+    const c = projectConnections.find((p) => p.metadata.name === n);
+    return c ? getDisplayNameFromK8sResource(c) : n;
+  };
   const loads = machine ? loadedEnv(machine) : { env: false, connections: [] };
   const environmentText =
     [
       loads.env ? 'The project environment' : '',
-      loads.connections.length > 0 ? `connections ${loads.connections.join(', ')}` : '',
+      loads.connections.length > 0
+        ? `connections ${loads.connections.map(connectionTitle).join(', ')}`
+        : '',
       machineVars.length > 0 ? `its own ${machineVars.join(', ')}` : '',
     ]
       .filter(Boolean)

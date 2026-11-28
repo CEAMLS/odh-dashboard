@@ -363,7 +363,11 @@ const CreateContainerPage: React.FC = () => {
                   {projectEnv.loaded
                     ? projectEnv.vars.length === 0
                       ? ' The project has none yet.'
-                      : ` The project has ${projectEnv.vars.length} now.`
+                      : ` The project has ${projectEnv.vars.length} ${
+                          projectEnv.vars.length === 1
+                            ? 'secret or variable'
+                            : 'secrets and variables'
+                        } now.`
                     : ''}
                 </HelperTextItem>
               </HelperText>
