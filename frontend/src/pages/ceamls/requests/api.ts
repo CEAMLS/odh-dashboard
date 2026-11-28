@@ -44,7 +44,7 @@ export type MyRequests = {
   name: string;
   /** The person's standing group, when the accounts were readable. */
   standing: string | null;
-  /** The cluster defaults: GPU units, CPU cores and GiB. */
+  /** The cluster defaults: GPU shares, CPU cores and GiB. */
   defaults: Required<RequestedQuota>;
 };
 

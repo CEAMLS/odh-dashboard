@@ -17,6 +17,7 @@ import { groupVersionKind } from '#~/api/k8sUtils';
 import { ProjectDetailsContext } from '#~/pages/projects/ProjectDetailsContext';
 import { useVms } from '#~/pages/ceamls/vms/api';
 import { vmLoadsEnv } from '#~/pages/ceamls/vms/envVolumes';
+import { loadedEnv, useContainers } from '#~/pages/ceamls/containers/api';
 import {
   ENV_CONFIGMAP,
   ENV_SECRET,
@@ -249,28 +250,31 @@ export const removeVariable = async (ns: string, v: EnvVar, by: string): Promise
 
 // -- who loads it -------------------------------------------------------------
 
-export type Loaders = { workbenches: number; vms: number; loaded: boolean };
+export type Loaders = { workbenches: number; vms: number; containers: number; loaded: boolean };
 
-/** How many workbenches and VMs of the project load the environment. */
+/** How many workbenches, VMs and system containers of the project load the environment. */
 export const useLoaders = (ns: string): Loaders => {
   const { notebooks } = React.useContext(ProjectDetailsContext);
   const [vms, vmsLoaded] = useVms(ns);
+  const [machines, machinesLoaded] = useContainers(ns);
   return React.useMemo(
     () => ({
       workbenches: notebooks.data.filter((n) =>
         n.notebook.spec.template.spec.containers.some((c) => hasProjectEnv(c.envFrom)),
       ).length,
       vms: vms.filter(vmLoadsEnv).length,
-      loaded: notebooks.loaded && vmsLoaded,
+      containers: machines.filter((m) => loadedEnv(m).env).length,
+      loaded: notebooks.loaded && vmsLoaded && machinesLoaded,
     }),
-    [notebooks.data, notebooks.loaded, vms, vmsLoaded],
+    [notebooks.data, notebooks.loaded, vms, vmsLoaded, machines, machinesLoaded],
   );
 };
 
 export const loadersText = (l: Loaders): string => {
   const w = `${l.workbenches} ${l.workbenches === 1 ? 'workbench' : 'workbenches'}`;
   const v = `${l.vms} ${l.vms === 1 ? 'VM' : 'VMs'}`;
-  return `${w} and ${v}`;
+  const c = `${l.containers} ${l.containers === 1 ? 'system container' : 'system containers'}`;
+  return `${w}, ${v} and ${c}`;
 };
 
 export type { VarMeta };

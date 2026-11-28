@@ -45,6 +45,7 @@ import {
   vmSecretName,
 } from '#~/pages/ceamls/vms/api';
 import type { SecretKind, SnapshotState, VmState } from '#~/pages/ceamls/vms/api';
+import { ENV_CONFIGMAP, ENV_SECRET } from '#~/pages/ceamls/projectEnv/envUtils';
 import type { DeploymentKind, PodKind, PvcKind, VolumeSnapshotKind } from './types';
 
 export const DeploymentModel: K8sModelCommon = {
@@ -324,6 +325,104 @@ export type NewContainer = {
   memoryGiB: number;
   diskGiB: number;
   gpus: number;
+  /** Mount the project environment (Secrets and variables). */
+  env: boolean;
+  /** The connection Secrets to mount, by name. */
+  connections: string[];
+  /** Variables of this machine only. */
+  vars: { name: string; value: string }[];
+};
+
+/**
+ * Where the pod mounts the environment, one file per variable. The profile
+ * file that SEED_SCRIPT writes exports what is there in every shell. The
+ * volumes are not subPath mounts, so a changed value reaches a new shell
+ * within a minute, without a restart. The project environment uses the
+ * paths of a VM. The `ceamls` command builds the same volumes (cluster
+ * repo: cli/src/cmd/containers.rs, env_volumes).
+ */
+const ENV_MOUNT = '/mnt/ceamls/env';
+const SECRET_MOUNT = '/mnt/ceamls/secrets';
+const CONNECTIONS_MOUNT = '/mnt/ceamls/connections';
+const MACHINE_ENV_MOUNT = '/mnt/ceamls/machine';
+/** The project's S3 connection, which CEAMLS Cluster Admin makes in every project. */
+export const S3_CONNECTION = 'ceamls-s3';
+
+/** The Secret with the variables of one machine. */
+export const machineEnvSecretName = (name: string): string => `sc-${name}-env`;
+
+type Volume = Record<string, unknown>;
+type Mount = { name: string; mountPath: string; readOnly?: boolean };
+
+export const environmentVolumes = (
+  form: Pick<NewContainer, 'name' | 'env' | 'connections'>,
+): { volumes: Volume[]; mounts: Mount[] } => {
+  const volumes: Volume[] = [];
+  const mounts: Mount[] = [];
+  if (form.env) {
+    volumes.push({
+      name: 'env',
+      configMap: { name: ENV_CONFIGMAP, optional: true, defaultMode: 0o444 },
+    });
+    mounts.push({ name: 'env', mountPath: ENV_MOUNT, readOnly: true });
+    volumes.push({
+      name: 'env-secrets',
+      secret: { secretName: ENV_SECRET, optional: true, defaultMode: 0o444 },
+    });
+    mounts.push({ name: 'env-secrets', mountPath: SECRET_MOUNT, readOnly: true });
+  }
+  form.connections.forEach((c, i) => {
+    volumes.push({
+      name: `connection-${i}`,
+      secret: { secretName: c, optional: true, defaultMode: 0o444 },
+    });
+    mounts.push({
+      name: `connection-${i}`,
+      mountPath: `${CONNECTIONS_MOUNT}/${c}`,
+      readOnly: true,
+    });
+  });
+  // Always there, so a variable of this machine added later needs no restart.
+  volumes.push({
+    name: 'machine-env',
+    secret: { secretName: machineEnvSecretName(form.name), optional: true, defaultMode: 0o444 },
+  });
+  mounts.push({ name: 'machine-env', mountPath: MACHINE_ENV_MOUNT, readOnly: true });
+  return { volumes, mounts };
+};
+
+/** What a machine loads: the project environment, and the connections by name. */
+export const loadedEnv = (d: DeploymentKind): { env: boolean; connections: string[] } => {
+  const volumes = d.spec.template.spec.volumes ?? [];
+  const nameOf = (v: Record<string, unknown>): string => (typeof v.name === 'string' ? v.name : '');
+  const secretOf = (v: Record<string, unknown>): string => {
+    const sec = v.secret;
+    return typeof sec === 'object' && sec !== null && 'secretName' in sec
+      ? String(sec.secretName)
+      : '';
+  };
+  return {
+    env: volumes.some((v) => nameOf(v) === 'env'),
+    connections: volumes.filter((v) => nameOf(v).startsWith('connection-')).map(secretOf),
+  };
+};
+
+/** The names of the variables of one machine, or [] when it has none. */
+export const useMachineVars = (ns: string, name: string): string[] => {
+  const [names, setNames] = React.useState<string[]>([]);
+  React.useEffect(() => {
+    let live = true;
+    k8sGetResource<SecretKind>({
+      model: SecretModel,
+      queryOptions: { name: machineEnvSecretName(name), ns },
+    })
+      .then((sec) => live && setNames(Object.keys(sec.data ?? {}).toSorted()))
+      .catch(() => live && setNames([]));
+    return () => {
+      live = false;
+    };
+  }, [ns, name]);
+  return names;
 };
 
 /**
@@ -341,7 +440,9 @@ const ROOT_ANNO = 'ceamls.morgan.edu/root-on-volume';
 // The first start copies the image to the disk. The loop copies each
 // top-level entry that the disk lacks, so a disk from before 2026-11-27,
 // which held a fixed list of directories, gets the rest. Without the marker
-// the copy did not finish and runs again.
+// the copy did not finish and runs again. Then, at every start, it writes
+// the profile file that exports the environment (environmentVolumes), so a
+// machine made before the file existed gets it too.
 const SEED_SCRIPT = `set -e
 if [ ! -e /disk/.ceamls-root-seeded ]; then
   for e in /* /.[!.]*; do
@@ -353,10 +454,28 @@ if [ ! -e /disk/.ceamls-root-seeded ]; then
   chmod 1777 /disk/tmp
   touch /disk/.ceamls-root-seeded
 fi
+mkdir -p /disk/etc/profile.d
+cat > /disk/etc/profile.d/ceamls-env.sh <<'CEAMLS_ENV'
+# Written at every start of this machine; a change here is lost.
+# The project environment, the connections and the variables of this
+# machine: one file per variable under /mnt/ceamls, exported in every
+# shell you open. A later directory wins over an earlier one.
+for d in /mnt/ceamls/env /mnt/ceamls/secrets /mnt/ceamls/connections/* /mnt/ceamls/machine; do
+  for f in "$d"/*; do
+    [ -f "$f" ] || continue
+    n=\${f##*/}
+    case $n in [A-Za-z_]*) ;; *) continue ;; esac
+    case $n in *[!A-Za-z0-9_]*) continue ;; esac
+    export "$n=$(cat "$f")"
+  done
+done
+unset d f n
+CEAMLS_ENV
 `;
 
 export const newDeployment = (ns: string, form: NewContainer, owner: string): DeploymentKind => {
   const labels = { [CONTAINER_LABEL]: form.name };
+  const environment = environmentVolumes(form);
   const amounts = {
     cpu: String(form.cpu),
     memory: `${form.memoryGiB}Gi`,
@@ -447,6 +566,7 @@ export const newDeployment = (ns: string, form: NewContainer, owner: string): De
                 { name: 'root', mountPath: ROOT_MOUNT },
                 { name: 'ssh', mountPath: '/etc/ceamls/ssh', readOnly: true },
                 { name: 'shm', mountPath: '/dev/shm' },
+                ...environment.mounts,
               ],
             },
           ],
@@ -457,6 +577,7 @@ export const newDeployment = (ns: string, form: NewContainer, owner: string): De
               secret: { secretName: keysSecretName(form.name), defaultMode: 0o444, optional: true },
             },
             { name: 'shm', emptyDir: { medium: 'Memory' } },
+            ...environment.volumes,
           ],
         },
       },
@@ -542,6 +663,23 @@ export const createContainer = async (
         Object.entries(directory?.data ?? {}).filter(([k]) => k.startsWith(prefix)),
       ),
     });
+    if (form.vars.length > 0) {
+      await k8sCreateResource<SecretKind & { type: string; stringData: Record<string, string> }>({
+        model: SecretModel,
+        resource: {
+          apiVersion: 'v1',
+          kind: 'Secret',
+          metadata: {
+            name: machineEnvSecretName(form.name),
+            namespace: ns,
+            labels: { [CONTAINER_LABEL]: form.name },
+            ownerReferences: owned(made),
+          },
+          type: 'Opaque',
+          stringData: Object.fromEntries(form.vars.map((v) => [v.name, v.value])),
+        },
+      });
+    }
     await kickKeySync(ns);
   } catch (e) {
     await k8sDeleteResource({

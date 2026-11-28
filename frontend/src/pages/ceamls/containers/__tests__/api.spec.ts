@@ -1,6 +1,10 @@
 import {
+  IMAGES,
   containerSnapshotState,
   containerState,
+  environmentVolumes,
+  loadedEnv,
+  newDeployment,
   snapshotName,
   sshCommand,
   usageQueries,
@@ -117,5 +121,53 @@ describe('snapshots', () => {
 describe('sshCommand', () => {
   it('is the ceamls command with the project', () => {
     expect(sshCommand('smoke-test', 'box')).toBe('ceamls system-container ssh box -p smoke-test');
+  });
+});
+
+describe('environmentVolumes', () => {
+  // The same volumes as env_volumes in the ceamls command (cli/src/cmd/containers.rs).
+  it('mounts the project environment, each connection and the machine variables', () => {
+    const { volumes, mounts } = environmentVolumes({
+      name: 'box',
+      env: false,
+      connections: ['ceamls-s3', 'registry'],
+    });
+    expect(volumes.map((v) => v.name)).toEqual(['connection-0', 'connection-1', 'machine-env']);
+    expect(mounts.map((m) => m.mountPath)).toEqual([
+      '/mnt/ceamls/connections/ceamls-s3',
+      '/mnt/ceamls/connections/registry',
+      '/mnt/ceamls/machine',
+    ]);
+    const withEnv = environmentVolumes({ name: 'box', env: true, connections: [] });
+    expect(withEnv.volumes).toEqual([
+      { name: 'env', configMap: { name: 'ceamls-env', optional: true, defaultMode: 0o444 } },
+      {
+        name: 'env-secrets',
+        secret: { secretName: 'ceamls-env-secrets', optional: true, defaultMode: 0o444 },
+      },
+      {
+        name: 'machine-env',
+        secret: { secretName: 'sc-box-env', optional: true, defaultMode: 0o444 },
+      },
+    ]);
+  });
+
+  it('reads back what a machine loads', () => {
+    const d = newDeployment(
+      'proj',
+      {
+        name: 'box',
+        image: IMAGES[0],
+        cpu: 4,
+        memoryGiB: 16,
+        diskGiB: 30,
+        gpus: 0,
+        env: true,
+        connections: ['ceamls-s3'],
+        vars: [],
+      },
+      'ada@morgan.edu',
+    );
+    expect(loadedEnv(d)).toEqual({ env: true, connections: ['ceamls-s3'] });
   });
 });

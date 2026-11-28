@@ -12,7 +12,7 @@ import { connectionsRoute, globNamespaceAll } from '#~/pages/ceamls/routes';
 
 const title = 'Connections';
 const description =
-  'A connection is a named set of values for one outside system, such as an S3 bucket or a model registry. You attach a connection to the thing that uses it: a workbench, a model deployment or a pipeline server. A value that every workbench and VM of the project must get belongs in Secrets and variables.';
+  'A connection is a named set of values for one outside system, such as an S3 bucket or a model registry. You attach a connection to the thing that uses it: a workbench, a system container, a model deployment or a pipeline server. A value that every workbench, VM and system container of the project must get belongs in Secrets and variables.';
 
 const GlobalConnectionsRoutes: React.FC = () => (
   <ProjectsRoutes>

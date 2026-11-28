@@ -232,7 +232,7 @@ export const AddVariableModal: React.FC<Props> = ({ ns, by, existing, mode, edit
       description={
         edit
           ? undefined
-          : 'Every workbench and VM that uses the project environment sees a new value after a restart.'
+          : 'A workbench or a VM that uses the project environment sees a new value after a restart, a system container in a new shell within a minute.'
       }
       onClose={onClose}
       dataTestId="ceamls-env-modal"

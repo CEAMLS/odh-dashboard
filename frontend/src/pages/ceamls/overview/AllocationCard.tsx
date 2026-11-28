@@ -62,7 +62,7 @@ const AllocationCard: React.FC<Props> = ({ ns, loaded, rows, error, stopped }) =
                 <Th>Name</Th>
                 <Th>Kind</Th>
                 <Th>Started by</Th>
-                <Th>GPU units</Th>
+                <Th>GPU shares</Th>
                 <Th>CPU cores</Th>
                 <Th>Memory</Th>
                 <Th>Running for</Th>
@@ -78,7 +78,7 @@ const AllocationCard: React.FC<Props> = ({ ns, loaded, rows, error, stopped }) =
                   <Td dataLabel="Started by" style={{ overflowWrap: 'anywhere' }}>
                     {w.startedBy || NONE}
                   </Td>
-                  <Td dataLabel="GPU units">{countText(w.gpu)}</Td>
+                  <Td dataLabel="GPU shares">{countText(w.gpu)}</Td>
                   <Td dataLabel="CPU cores">{countText(w.cpu)}</Td>
                   <Td dataLabel="Memory">{gibText(w.memoryBytes)}</Td>
                   <Td dataLabel="Running for">
@@ -92,7 +92,7 @@ const AllocationCard: React.FC<Props> = ({ ns, loaded, rows, error, stopped }) =
                 </Td>
                 <Td />
                 <Td />
-                <Td dataLabel="GPU units" style={BOLD}>
+                <Td dataLabel="GPU shares" style={BOLD}>
                   {countText(total.gpu)}
                 </Td>
                 <Td dataLabel="CPU cores" style={BOLD}>

@@ -66,7 +66,7 @@ export const quotaRows = (
 ): QuotaRow[] => {
   const bytes = (rec: Record<string, string>, key: string) => memoryBytesOf(rec[key] ?? '0');
   return [
-    row('gpu', 'GPU units', Number(used[GPU_KEY] ?? 0), Number(hard[GPU_KEY] ?? 0), ''),
+    row('gpu', 'GPU shares', Number(used[GPU_KEY] ?? 0), Number(hard[GPU_KEY] ?? 0), ''),
     row(
       'cpu',
       'CPU cores',
@@ -221,8 +221,8 @@ export const dateText = (iso: string): string => {
 export type Point = { x: number; y: number };
 
 /**
- * The unit hours under a series of samples one step apart: 4 GPU units
- * for 2 hours are 8 GPU unit hours.
+ * The unit hours under a series of samples one step apart: 4 GPU shares
+ * for 2 hours are 8 GPU share hours.
  */
 export const unitHours = (points: Point[], stepSeconds: number): number =>
   (points.reduce((sum, p) => sum + p.y, 0) * stepSeconds) / 3600;

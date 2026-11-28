@@ -1,5 +1,7 @@
 // CEAMLS: the one-page form that makes a system container: a name, an
-// image, CPUs, memory, a disk and GPU shares.
+// image, CPUs, memory, a disk, GPU shares, and what every shell in it gets
+// as environment variables (the project environment, connections and
+// variables of this machine only).
 import * as React from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
@@ -8,6 +10,7 @@ import {
   Breadcrumb,
   BreadcrumbItem,
   Button,
+  Checkbox,
   Content,
   Flex,
   FlexItem,
@@ -18,15 +21,24 @@ import {
   HelperTextItem,
   PageSection,
   Radio,
+  Switch,
   TextInput,
 } from '@patternfly/react-core';
-import { ExternalLinkAltIcon } from '@patternfly/react-icons';
+import { ExternalLinkAltIcon, MinusCircleIcon, PlusCircleIcon } from '@patternfly/react-icons';
 import { ApplicationsPage } from '@odh-dashboard/ui-core';
 import NumberInputWrapper from '@odh-dashboard/ui-core/components/NumberInputWrapper';
 import { getDisplayNameFromK8sResource } from '@odh-dashboard/k8s-core';
 import { ProjectDetailsContext } from '#~/pages/projects/ProjectDetailsContext';
 import { useUser } from '#~/redux/selectors';
-import { containerRoute, containersRoute } from '#~/pages/ceamls/routes';
+import {
+  connectionsRoute,
+  containerRoute,
+  containersRoute,
+  envRoute,
+} from '#~/pages/ceamls/routes';
+import { useProjectEnv } from '#~/pages/ceamls/projectEnv/api';
+import { nameError as varNameError, normalizeName } from '#~/pages/ceamls/projectEnv/envUtils';
+import useConnections from '#~/pages/projects/screens/detail/connections/useConnections';
 import {
   NAME_RE,
   PROFILE_DOC_URL,
@@ -38,6 +50,7 @@ import {
 import {
   CONTAINERS_DOC_URL,
   IMAGES,
+  S3_CONNECTION,
   containerName,
   createContainer,
   useContainers,
@@ -70,10 +83,29 @@ const CreateContainerPage: React.FC = () => {
   const [memory, setMemory] = React.useState<number | undefined>(16);
   const [disk, setDisk] = React.useState<number | undefined>(DISK_DEFAULT);
   const [gpus, setGpus] = React.useState<number | undefined>(0);
+  const [env, setEnv] = React.useState(true);
+  const projectEnv = useProjectEnv(ns);
+  const { data: connections, loaded: connectionsLoaded } = useConnections(ns);
+  const [picked, setPicked] = React.useState<string[] | undefined>(undefined);
+  const [vars, setVars] = React.useState<{ name: string; value: string }[]>([]);
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState<string | undefined>(undefined);
 
   const image = IMAGES.find((i) => i.name === imageName) ?? IMAGES[0];
+  // Project S3 storage is picked until the person changes the list.
+  const chosen =
+    picked ??
+    connections.filter((c) => c.metadata.name === S3_CONNECTION).map((c) => c.metadata.name);
+  const toggleConnection = (n: string, on: boolean) =>
+    setPicked(on ? [...chosen, n] : chosen.filter((c) => c !== n));
+  const varErrors = vars.map(
+    (v, i) =>
+      varNameError(v.name) ??
+      (vars.findIndex((w) => w.name === v.name) !== i
+        ? 'This name is in the list already.'
+        : undefined),
+  );
+  const varsError = varErrors.some(Boolean);
 
   let nameError: string | undefined;
   if (!name) {
@@ -124,6 +156,7 @@ const CreateContainerPage: React.FC = () => {
     !sizeError &&
     !diskError &&
     !gpuError &&
+    !varsError &&
     cpu !== undefined &&
     memory !== undefined &&
     disk !== undefined;
@@ -138,7 +171,17 @@ const CreateContainerPage: React.FC = () => {
     setError(undefined);
     createContainer(
       ns,
-      { name, image, cpu, memoryGiB: memory, diskGiB: disk, gpus: gpuCount },
+      {
+        name,
+        image,
+        cpu,
+        memoryGiB: memory,
+        diskGiB: disk,
+        gpus: gpuCount,
+        env,
+        connections: chosen,
+        vars,
+      },
       username,
     )
       .then(() => navigate(containerRoute(ns, name)))
@@ -298,6 +341,124 @@ const CreateContainerPage: React.FC = () => {
                     (gpuRoom.total === 0
                       ? 'The project has no GPU shares in its quota.'
                       : `The same shares a workbench takes: four on each NVIDIA H100. The driver is ready at the first login; there is nothing to install. The card's memory (94 GB) is shared with the other shares on it. The project has ${gpuRoom.free} of ${gpuRoom.total} free.`)}
+                </HelperTextItem>
+              </HelperText>
+            </FormHelperText>
+          </FormGroup>
+
+          <FormGroup label="Project environment" fieldId="ceamls-sc-env">
+            <Switch
+              id="ceamls-sc-env"
+              data-testid="ceamls-sc-env"
+              label="Load the project environment"
+              isChecked={env}
+              onChange={(_e, checked) => setEnv(checked)}
+            />
+            <FormHelperText>
+              <HelperText>
+                <HelperTextItem>
+                  The project&apos;s <Link to={envRoute(ns)}>secrets and variables</Link> become
+                  environment variables in every shell you open on the machine. A change on that
+                  page reaches a new shell within a minute.
+                  {projectEnv.loaded
+                    ? projectEnv.vars.length === 0
+                      ? ' The project has none yet.'
+                      : ` The project has ${projectEnv.vars.length} now.`
+                    : ''}
+                </HelperTextItem>
+              </HelperText>
+            </FormHelperText>
+          </FormGroup>
+
+          <FormGroup label="Connections" role="group" fieldId="ceamls-sc-connections">
+            {connectionsLoaded && connections.length === 0 ? (
+              <Content component="small">
+                The project has no connections. Add one under{' '}
+                <Link to={connectionsRoute(ns)}>Connections</Link>.
+              </Content>
+            ) : (
+              connections.map((c) => (
+                <Checkbox
+                  key={c.metadata.name}
+                  id={`ceamls-sc-connection-${c.metadata.name}`}
+                  data-testid={`ceamls-sc-connection-${c.metadata.name}`}
+                  label={getDisplayNameFromK8sResource(c)}
+                  isChecked={chosen.includes(c.metadata.name)}
+                  onChange={(_e, on) => toggleConnection(c.metadata.name, on)}
+                />
+              ))
+            )}
+            <FormHelperText>
+              <HelperText>
+                <HelperTextItem>
+                  The values of each connection you pick are environment variables in every shell.
+                  Project S3 storage gives the bucket&apos;s keys, such as AWS_ACCESS_KEY_ID and
+                  AWS_S3_ENDPOINT.
+                </HelperTextItem>
+              </HelperText>
+            </FormHelperText>
+          </FormGroup>
+
+          <FormGroup label="Variables for this machine only" fieldId="ceamls-sc-vars">
+            {vars.map((v, i) => (
+              <Flex
+                key={i}
+                gap={{ default: 'gapSm' }}
+                alignItems={{ default: 'alignItemsFlexStart' }}
+              >
+                <FlexItem>
+                  <TextInput
+                    id={`ceamls-sc-var-name-${i}`}
+                    aria-label="Variable name"
+                    placeholder="NAME"
+                    value={v.name}
+                    validated={v.name && varErrors[i] ? 'error' : 'default'}
+                    onChange={(_e, n) =>
+                      setVars(vars.map((w, j) => (j === i ? { ...w, name: normalizeName(n) } : w)))
+                    }
+                  />
+                  {v.name && varErrors[i] && (
+                    <HelperText>
+                      <HelperTextItem variant="error">{varErrors[i]}</HelperTextItem>
+                    </HelperText>
+                  )}
+                </FlexItem>
+                <FlexItem grow={{ default: 'grow' }}>
+                  <TextInput
+                    id={`ceamls-sc-var-value-${i}`}
+                    aria-label="Variable value"
+                    placeholder="value"
+                    type="password"
+                    value={v.value}
+                    onChange={(_e, value) =>
+                      setVars(vars.map((w, j) => (j === i ? { ...w, value } : w)))
+                    }
+                  />
+                </FlexItem>
+                <FlexItem>
+                  <Button
+                    variant="plain"
+                    aria-label="Remove this variable"
+                    icon={<MinusCircleIcon />}
+                    onClick={() => setVars(vars.filter((_w, j) => j !== i))}
+                  />
+                </FlexItem>
+              </Flex>
+            ))}
+            <Button
+              variant="link"
+              isInline
+              icon={<PlusCircleIcon />}
+              data-testid="ceamls-sc-add-var"
+              onClick={() => setVars([...vars, { name: '', value: '' }])}
+            >
+              Add variable
+            </Button>
+            <FormHelperText>
+              <HelperText>
+                <HelperTextItem>
+                  Only this machine gets these, and a name here wins over the same name in the
+                  project environment or a connection. They are kept as a secret.
                 </HelperTextItem>
               </HelperText>
             </FormHelperText>

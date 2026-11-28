@@ -242,18 +242,18 @@ const UseOverTimeCard: React.FC<{ ns: string }> = ({ ns }) => {
         <Grid hasGutter>
           <GridItem span={12}>
             <Content component="small" style={{ fontWeight: 600 }}>
-              GPU units in use
+              GPU shares in use
             </Content>
             {hasGpu ? (
               <>
                 <Content component="p" data-testid="ceamls-use-sentence">
-                  <b>{countText(Math.round(hours))} GPU unit hours</b> in {range.words}. That is{' '}
+                  <b>{countText(Math.round(hours))} GPU share hours</b> in {range.words}. That is{' '}
                   {share} % of what the quota allows.
                 </Content>
                 <TimeChart
-                  title="GPU units in use"
+                  title="GPU shares in use"
                   height={140}
-                  text={(v) => `${countText(v)} GPU units`}
+                  text={(v) => `${countText(v)} GPU shares`}
                   series={[
                     { name: 'In use', points: gpu, color: SERIES_A },
                     { name: 'Quota', points: gpuHard, color: SERIES_B, dashed: true },

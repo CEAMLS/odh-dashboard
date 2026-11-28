@@ -44,11 +44,13 @@ import {
   containerState,
   deleteContainer,
   diskOf,
+  loadedEnv,
   podOf,
   sizeText,
   sshCommand,
   useContainerPods,
   useContainers,
+  useMachineVars,
 } from './api';
 import type { ContainerAction } from './api';
 import ShellTerminal from './ShellTerminal';
@@ -74,6 +76,16 @@ const ContainerPage: React.FC = () => {
   const hasKey = useMyKeyInProject(ns);
   const { username } = useUser();
   const me = username.toLowerCase();
+  const machineVars = useMachineVars(ns, name);
+  const loads = machine ? loadedEnv(machine) : { env: false, connections: [] };
+  const environmentText =
+    [
+      loads.env ? 'The project environment' : '',
+      loads.connections.length > 0 ? `connections ${loads.connections.join(', ')}` : '',
+      machineVars.length > 0 ? `its own ${machineVars.join(', ')}` : '',
+    ]
+      .filter(Boolean)
+      .join('; ') || 'Nothing loaded';
 
   React.useEffect(() => {
     let live = true;
@@ -283,6 +295,12 @@ const ContainerPage: React.FC = () => {
                         <DescriptionListDescription data-testid="ceamls-sc-disk">
                           {disk ? `${disk.replace(/Gi$/, ' GiB')}. ` : ''}It holds the whole
                           machine, and everything on it stays over a stop and a start.
+                        </DescriptionListDescription>
+                      </DescriptionListGroup>
+                      <DescriptionListGroup>
+                        <DescriptionListTerm>Environment</DescriptionListTerm>
+                        <DescriptionListDescription data-testid="ceamls-sc-environment">
+                          {environmentText}
                         </DescriptionListDescription>
                       </DescriptionListGroup>
                       <DescriptionListGroup>

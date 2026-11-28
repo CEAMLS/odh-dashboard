@@ -35,7 +35,7 @@ const VM_REASON_MAX = 500;
 const today = (): string => new Date().toISOString().slice(0, 10);
 
 const RESOURCES: { key: keyof NewProjectRequest['quota']; label: string }[] = [
-  { key: 'gpu', label: 'GPU units' },
+  { key: 'gpu', label: 'GPU shares' },
   { key: 'cpu', label: 'CPU cores' },
   { key: 'memory', label: 'Memory (GiB)' },
   { key: 'storage', label: 'Storage (GiB)' },
@@ -270,8 +270,8 @@ const RequestProjectModal: React.FC<Props> = ({ me, onSent, onClose }) => {
             <FormHelperText>
               <HelperText>
                 <HelperTextItem>
-                  Empty means the default. One GPU unit is a quarter of an H100. The admin sets the
-                  final numbers.
+                  Empty means the default. A GPU share is a time slice of one H100: four take turns
+                  on each card. The admin sets the final numbers.
                 </HelperTextItem>
               </HelperText>
             </FormHelperText>

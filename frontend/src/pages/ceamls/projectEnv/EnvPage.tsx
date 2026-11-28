@@ -35,7 +35,7 @@ import { AddVariableModal } from './AddVariableModal';
 
 export const envTitle = 'Secrets and variables';
 export const envDescription =
-  'The environment variables of the project. A secret hides its value; a variable shows it. Every workbench and VM that uses the project environment gets all of them at its next restart. Every member of the project can read every value. A set of values for one outside system that only some things use is a connection: see Connections.';
+  'The environment variables of the project. A secret hides its value; a variable shows it. Every workbench, VM and system container that uses the project environment gets all of them: a workbench or a VM at its next restart, a system container in a new shell within a minute. Every member of the project can read every value. A set of values for one outside system that only some things use is a connection: see Connections.';
 
 const columns: SortableData<EnvVar>[] = [
   { field: 'name', label: 'Name', sortable: (a, b) => a.name.localeCompare(b.name) },
@@ -165,9 +165,9 @@ const EnvPage: React.FC = () => {
     body = (
       <EmptyState headingLevel="h2" icon={KeyIcon} titleText="No secrets or variables yet">
         <EmptyStateBody>
-          Add a token, a password, a host or a path once here, and every workbench and VM of the
-          project that uses the project environment gets it. Your code reads it like any environment
-          variable.
+          Add a token, a password, a host or a path once here, and every workbench, VM and system
+          container of the project that uses the project environment gets it. Your code reads it
+          like any environment variable.
         </EmptyStateBody>
         <EmptyStateFooter>
           <EmptyStateActions>
@@ -198,7 +198,7 @@ const EnvPage: React.FC = () => {
           {loaders.loaded
             ? `Loaded by ${loadersText(
                 loaders,
-              )} of this project. They see a new or changed value after a restart.`
+              )} of this project. A workbench or a VM sees a new or changed value after a restart, a system container in a new shell within a minute.`
             : ''}{' '}
           On your computer: <code>eval &quot;$(ceamls env)&quot;</code>.
         </Content>
@@ -239,7 +239,7 @@ const EnvPage: React.FC = () => {
                 : 'The value is gone from the project. '}
               {loaders.loaded
                 ? `${loadersText(loaders)} lose it at their next restart.`
-                : 'Workbenches and VMs lose it at their next restart.'}
+                : 'Workbenches and VMs lose it at their next restart, system containers within a minute.'}
             </>
           }
           confirmLabel="Remove"
