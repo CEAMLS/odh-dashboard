@@ -63,6 +63,21 @@ const extensions: (NavExtension | RouteExtension)[] = [
     },
   },
   {
+    type: 'app.navigation/href',
+    flags: {
+      required: [SupportedArea.DS_PROJECTS_VIEW],
+    },
+    properties: {
+      id: 'ceamls-runs',
+      title: 'Runs',
+      href: '/runs',
+      path: '/runs/*',
+      // After the machines: the group sorts after 2_x_vms.
+      group: '2_y_runs',
+      iconRef: () => import('#~/images/icons/RunsNavIcon'),
+    },
+  },
+  {
     type: 'app.navigation/section',
     flags: {
       required: [SupportedArea.DS_PROJECTS_VIEW],
@@ -180,6 +195,16 @@ const extensions: (NavExtension | RouteExtension)[] = [
     properties: {
       path: '/system-containers/*',
       component: () => import('#~/pages/ceamls/containers/GlobalContainersRoutes'),
+    },
+  },
+  {
+    type: 'app.route',
+    flags: {
+      required: [SupportedArea.DS_PROJECTS_VIEW],
+    },
+    properties: {
+      path: '/runs/*',
+      component: () => import('#~/pages/ceamls/runs/GlobalRunsRoutes'),
     },
   },
   {

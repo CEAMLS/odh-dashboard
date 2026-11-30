@@ -81,7 +81,7 @@ export default async (fastify: KubeFastifyInstance): Promise<void> => {
     (
       connection: WebSocket,
       req: OauthFastifyRequest<{
-        Querystring: Record<string, string>;
+        Querystring: Record<string, string | string[]>;
         Params: { '*': string; [key: string]: string };
         Body: { [key: string]: unknown };
       }>,
@@ -91,9 +91,14 @@ export default async (fastify: KubeFastifyInstance): Promise<void> => {
         const kubeUri = req.params['*'];
         const connectionId = `${req.id}-${kubeUri}`;
 
-        const url = `${
-          fastify.kube.config.getCurrentCluster().server
-        }/${kubeUri}?${new URLSearchParams(req.query)}`;
+        // CEAMLS: a key that comes several times stays several keys. An
+        // exec names each word of its command with one `command` key, and
+        // URLSearchParams alone would join the words into one.
+        const query = new URLSearchParams();
+        Object.entries(req.query).forEach(([key, value]) =>
+          (Array.isArray(value) ? value : [value]).forEach((v) => query.append(key, v)),
+        );
+        const url = `${fastify.kube.config.getCurrentCluster().server}/${kubeUri}?${query}`;
 
         // Initialize connection metrics
         const metrics: ConnectionMetrics = {

@@ -111,6 +111,25 @@ describe('WebSocket K8s Proxy', () => {
     });
   });
 
+  describe('The query of the request', () => {
+    it('should keep a key that comes several times as several keys', async () => {
+      await wssK8sRoutes(mockFastify);
+      routeHandler = (mockFastify.get as jest.Mock).mock.calls[0][2];
+      mockRequest.params['*'] = 'api/v1/namespaces/p/pods/runner/exec';
+      mockRequest.query = {
+        container: 'run',
+        command: ['/opt/ceamls/ceamls', 'runner', 'session'],
+      };
+
+      await routeHandler(mockConnection, mockRequest);
+
+      const url = (WebSocket as unknown as jest.Mock).mock.calls.at(-1)[0];
+      expect(url).toContain(
+        '/api/v1/namespaces/p/pods/runner/exec?container=run&command=%2Fopt%2Fceamls%2Fceamls&command=runner&command=session',
+      );
+    });
+  });
+
   describe('Connection Timeout', () => {
     beforeEach(async () => {
       await wssK8sRoutes(mockFastify);

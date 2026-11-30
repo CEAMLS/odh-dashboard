@@ -46,6 +46,16 @@ export const createContainerRoute = (namespace: string): string =>
 export const containerRoute = (namespace: string, name: string): string =>
   `${containersRoute(namespace)}/${encodeURIComponent(name)}`;
 
+// Runs: what `ceamls run` started (planning/jobs.md section 10 in the cluster repo).
+export const runsRootPath = '/runs';
+
+export const runsRoute = (namespace?: string): string =>
+  !namespace ? runsRootPath : `${runsRootPath}/${namespace}`;
+
+/** One run. The owner is the short name of its person in the bucket. */
+export const runRoute = (namespace: string, owner: string, id: string): string =>
+  `${runsRoute(namespace)}/${encodeURIComponent(owner)}/${encodeURIComponent(id)}`;
+
 // Secrets and variables: the project environment (planning/hub_pages.md section 3.6).
 export const envRootPath = '/env';
 
