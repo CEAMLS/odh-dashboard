@@ -6,7 +6,7 @@
 // and then every new piece. When the run has ended, the output comes from
 // its record in the bucket. A long output shows its last 4 MiB.
 import * as React from 'react';
-import { Card, CardBody, CardHeader, CardTitle, Content } from '@patternfly/react-core';
+import { Card, CardBody, CardTitle, Content } from '@patternfly/react-core';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
@@ -269,9 +269,7 @@ const OutputCard: React.FC<Props> = ({ ns, bucket, run, live }) => {
 
   return (
     <Card data-testid="ceamls-run-output">
-      <CardHeader>
-        <CardTitle>Output</CardTitle>
-      </CardHeader>
+      <CardTitle>Output</CardTitle>
       <CardBody>
         {line && (
           <Content

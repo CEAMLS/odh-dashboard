@@ -198,7 +198,6 @@ const runColumns: SortableData<Run>[] = [
 ];
 
 const RunRow: React.FC<{ ns: string; run: Run; data: RunsData }> = ({ ns, run, data }) => {
-  const at = run.started || run.created;
   // A lost run has no end, so nobody knows how long it waited or worked.
   const timed = !!run.ended || data.liveOf(run);
   const waitedFor = timed || run.started ? waited(run, data.now) : undefined;
@@ -222,7 +221,9 @@ const RunRow: React.FC<{ ns: string; run: Run; data: RunsData }> = ({ ns, run, d
       <Td dataLabel="Person" modifier="truncate" title={personOf(run, data.people)}>
         {personOf(run, data.people)}
       </Td>
-      <Td dataLabel="Started">{at ? <Timestamp date={new Date(at * 1000)} /> : '—'}</Td>
+      <Td dataLabel="Started">
+        {run.started ? <Timestamp date={new Date(run.started * 1000)} /> : '—'}
+      </Td>
       <Td dataLabel="Waited" style={{ fontVariantNumeric: 'tabular-nums' }}>
         {waitedFor === undefined ? '—' : spanText(waitedFor)}
       </Td>
