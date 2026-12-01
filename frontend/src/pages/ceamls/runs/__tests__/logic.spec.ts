@@ -1,4 +1,5 @@
 import {
+  askedAt,
   FRAME,
   FrameDecoder,
   MOST_FRAME,
@@ -19,7 +20,9 @@ import {
   runnerState,
   searchRuns,
   sizeText,
+  sortRuns,
   spanText,
+  startOrder,
   waited,
 } from '#~/pages/ceamls/runs/logic';
 import { objectUrl } from '#~/pages/ceamls/buckets/api';
@@ -141,19 +144,90 @@ describe('the state of a run', () => {
   });
 
   it('counts how long a run waited and worked', () => {
-    expect(waited(run(), 1500)).toBe(10);
-    expect(ran(run(), 1500)).toBe(490);
-    expect(ran(run({ ended: 1100, exit: 0 }), 1500)).toBe(90);
-    expect(waited(run({ started: 0 }), 1500)).toBe(500);
+    const exact = run({
+      askedMs: 1003500,
+      startedMs: 1010250,
+      ended: 1010,
+      endedMs: 1010600,
+      exit: 0,
+    });
+    // From the moment the person asked, which is before the record was written.
+    expect(waited(exact, 1500)).toEqual({ seconds: 6.75, exact: true });
+    expect(ran(exact, 1500)).toEqual({ seconds: expect.closeTo(0.35, 5), exact: true });
+    // It still waits or works: whole seconds.
+    expect(waited(run({ askedMs: 1003500, started: 0 }), 1500.7)).toEqual({
+      seconds: 497,
+      exact: false,
+    });
+    expect(ran(run({ startedMs: 1010250 }), 1500.7)).toEqual({ seconds: 490, exact: false });
     expect(ran(run({ started: 0 }), 1500)).toBeUndefined();
+    // Another program wrote the end, in seconds only.
+    expect(ran({ ...exact, ended: 1100 }, 1500)).toEqual({ seconds: 90, exact: false });
+    // A clock that went back.
+    expect(waited({ ...exact, askedMs: 2000000 }, 1500)).toEqual({ seconds: 0, exact: true });
+  });
+
+  it('does not make up a time that the record does not say', () => {
+    // An older build does not say when the person asked, and has whole seconds.
+    const old = run({ created: 1010, ended: 1010, exit: 0 });
+    expect(waited(old, 1500)).toBeUndefined();
+    expect(ran(old, 1500)).toEqual({ seconds: 0, exact: false });
+    expect(askedAt(old)).toBe(1010);
+    // The end of a lost run is when someone saw that its runner was gone.
+    const lost = run({ askedMs: 1003500, lost: true, ended: 9000, exit: 137 });
+    expect(ran(lost, 9500)).toBeUndefined();
+    expect(waited(lost, 9500)).toEqual({ seconds: 7, exact: false });
+    expect(waited({ ...lost, started: 0 }, 9500)).toBeUndefined();
+  });
+
+  it('reads the exact times of a record, and refuses what is no time', () => {
+    const readWith = (over: object) => readRun({ ...run(), ...over });
+    /* eslint-disable camelcase */
+    expect(readWith({ asked_ms: 1796107955123 })?.askedMs).toBe(1796107955123);
+    expect(readWith({ started_ms: 1e300, ended_ms: 'soon' })).toMatchObject({
+      startedMs: 0,
+      endedMs: 0,
+    });
+    /* eslint-enable camelcase */
+  });
+
+  it('sorts the runs, with those that have no value last in both directions', () => {
+    const list = [
+      run({ id: 'old', askedMs: 1000000, started: 1001 }),
+      run({ id: 'none', askedMs: 2000000, started: 0 }),
+      run({ id: 'new', askedMs: 3000000, started: 3001 }),
+      run({ id: 'twin', askedMs: 3000500, started: 3001 }),
+    ];
+    const ids = (value: (r: Run) => string | number | undefined, direction: 'asc' | 'desc') =>
+      sortRuns(list, value, direction).map((r) => r.id);
+    const start = (r: Run) => r.started || undefined;
+    expect(ids(start, 'desc')).toEqual(['twin', 'new', 'old', 'none']);
+    expect(ids(start, 'asc')).toEqual(['old', 'twin', 'new', 'none']);
+    // A run that has not started has the place of the time it was asked for.
+    expect(ids(startOrder, 'desc')).toEqual(['twin', 'new', 'none', 'old']);
+    expect(ids((r) => r.id, 'asc')).toEqual(['new', 'none', 'old', 'twin']);
+    expect(list.map((r) => r.id)).toEqual(['old', 'none', 'new', 'twin']);
   });
 
   it('writes a time span the way ceamls job list does', () => {
-    expect(spanText(45)).toBe('45 s');
-    expect(spanText(119)).toBe('119 s');
-    expect(spanText(720)).toBe('12 min');
-    expect(spanText(3 * 3600 + 20 * 60)).toBe('3 h 20 min');
-    expect(spanText(3 * 86400)).toBe('3 days');
+    // The same list as in the test of `span` in cli/src/cmd/job.rs.
+    const exact = [0, 0.35, 1, 9.999, 10, 119.999, 720, 12000];
+    expect(exact.map((seconds) => spanText({ seconds, exact: true }))).toEqual([
+      '0 ms',
+      '350 ms',
+      '1.0 s',
+      '9.9 s',
+      '10 s',
+      '119 s',
+      '12 min',
+      '3 h 20 min',
+    ]);
+    expect([0, 1, 720].map((seconds) => spanText({ seconds, exact: false }))).toEqual([
+      '<1 s',
+      '1 s',
+      '12 min',
+    ]);
+    expect(spanText({ seconds: 3 * 86400, exact: true })).toBe('3 days');
   });
 
   it('writes a command so that a shell reads the same words', () => {

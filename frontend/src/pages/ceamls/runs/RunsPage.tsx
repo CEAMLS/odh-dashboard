@@ -25,7 +25,7 @@ import {
 } from '@patternfly/react-core';
 import { ExternalLinkAltIcon } from '@patternfly/react-icons';
 import { Td, Tr } from '@patternfly/react-table';
-import { Table } from '@odh-dashboard/ui-core';
+import { Table, getTableColumnSort } from '@odh-dashboard/ui-core';
 import type { SortableData } from '@odh-dashboard/ui-core';
 import RunsIcon from '#~/images/icons/RunsNavIcon';
 import { ProjectDetailsContext } from '#~/pages/projects/ProjectDetailsContext';
@@ -47,12 +47,15 @@ import {
   runnerState,
   searchRuns,
   sizeText,
+  sortRuns,
   spanText,
+  startOrder,
   waited,
 } from './logic';
 import RunStateLabel from './RunState';
 import useRunsData from './useRunsData';
 import type { RunsData } from './useRunsData';
+import type { Span } from './logic';
 import type { Run, RunnerPod } from './types';
 
 export const runsTitle = 'Runs';
@@ -186,22 +189,66 @@ const RunnerRow: React.FC<RunnerRowProps> = ({ ns, pod, data, end, onStop }) => 
 // The runs
 // ---------------------------------------------------------------------
 
+// This page sorts the runs itself (runValue), so that it opens with the newest
+// run first. `sortable` only gives a column its button. Keep it `true` and not
+// a function: the table would use the function of the first column too.
 const runColumns: SortableData<Run>[] = [
-  { field: 'state', label: 'State', sortable: false },
+  { field: 'state', label: 'State', sortable: true },
   { field: 'id', label: 'Run', sortable: false },
-  { field: 'command', label: 'Command', sortable: false, width: 25 },
-  { field: 'folder', label: 'Folder', sortable: false },
-  { field: 'person', label: 'Person', sortable: false, width: 20 },
-  { field: 'started', label: 'Started', sortable: false },
-  { field: 'waited', label: 'Waited', sortable: false },
-  { field: 'ran', label: 'Ran', sortable: false },
+  { field: 'command', label: 'Command', sortable: true, width: 25 },
+  { field: 'folder', label: 'Folder', sortable: true },
+  { field: 'person', label: 'Person', sortable: true, width: 20 },
+  { field: 'started', label: 'Started', sortable: true },
+  {
+    field: 'waited',
+    label: 'Waited',
+    sortable: true,
+    info: {
+      tooltip:
+        'From the moment the person started the command until the run started. It includes the time for a runner, for room in the project and for the files of the folder. Older runs did not record it.',
+    },
+  },
+  {
+    field: 'ran',
+    label: 'Ran',
+    sortable: true,
+    info: { tooltip: 'How long the run worked, with the time to install its packages.' },
+  },
 ];
+// The first click on one of these shows the newest or the longest first.
+const TIMES = ['started', 'waited', 'ran'];
+
+/** How long a run waited and worked. Nobody knows it for a run whose runner is gone with no end. */
+const timesOf = (run: Run, data: RunsData): { waitedFor?: Span; ranFor?: Span } => {
+  const timed = !!run.ended || data.liveOf(run);
+  return {
+    waitedFor: timed || run.started ? waited(run, data.now) : undefined,
+    ranFor: timed ? ran(run, data.now) : undefined,
+  };
+};
+
+/** What a column sorts by. */
+const runValue = (run: Run, field: string, data: RunsData): string | number | undefined => {
+  switch (field) {
+    case 'state':
+      return data.stateOf(run).word;
+    case 'command':
+      return commandText(run) || undefined;
+    case 'folder':
+      return folderText(run) || undefined;
+    case 'person':
+      return personOf(run, data.people);
+    case 'waited':
+      return timesOf(run, data).waitedFor?.seconds;
+    case 'ran':
+      return timesOf(run, data).ranFor?.seconds;
+    default:
+      return startOrder(run);
+  }
+};
 
 const RunRow: React.FC<{ ns: string; run: Run; data: RunsData }> = ({ ns, run, data }) => {
-  // A lost run has no end, so nobody knows how long it waited or worked.
-  const timed = !!run.ended || data.liveOf(run);
-  const waitedFor = timed || run.started ? waited(run, data.now) : undefined;
-  const ranFor = timed ? ran(run, data.now) : undefined;
+  const { waitedFor, ranFor } = timesOf(run, data);
   return (
     <Tr>
       <Td dataLabel="State">
@@ -240,6 +287,8 @@ const RunsPage: React.FC = () => {
   const data = useRunsData(ns);
   const [search, setSearch] = React.useState('');
   const [mine, setMine] = React.useState(false);
+  const [sortField, setSortField] = React.useState('started');
+  const [sortDirection, setSortDirection] = React.useState<'asc' | 'desc'>('desc');
   const [toStop, setToStop] = React.useState<RunnerPod | undefined>(undefined);
   // The charts of the runners read again every 30 seconds.
   const [end, setEnd] = React.useState(() => Date.now());
@@ -264,6 +313,14 @@ const RunsPage: React.FC = () => {
       ]),
     [runs, mine, myOwner, search, people, stateOf],
   );
+  const sorted = sortRuns(shown, (run) => runValue(run, sortField, data), sortDirection);
+  const columnSort = getTableColumnSort<Run>({
+    columns: runColumns,
+    sortField,
+    setSortField,
+    sortDirection,
+    setSortDirection,
+  });
   const stopState = toStop ? runnerState(toStop, runs, data.now) : undefined;
 
   let body: React.ReactNode;
@@ -350,8 +407,14 @@ const RunsPage: React.FC = () => {
             Runs
           </Title>
           <Table
-            data={shown}
+            data={sorted}
             columns={runColumns}
+            getColumnSort={(index) => {
+              const sort = columnSort(index);
+              return sort && TIMES.includes(runColumns[index].field)
+                ? { ...sort, sortBy: { ...sort.sortBy, defaultDirection: 'desc' } }
+                : sort;
+            }}
             data-testid="ceamls-runs-table"
             enablePagination
             emptyTableView={

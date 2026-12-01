@@ -29,6 +29,14 @@ export type Run = {
   created?: number;
   started?: number;
   ended?: number;
+  /**
+   * Milliseconds since 1970, 0 in the record of an older build. `asked` is when the
+   * person started the command. `created` is later: it is when the record was written,
+   * after the runner, the room and the files of the folder were there.
+   */
+  askedMs?: number;
+  startedMs?: number;
+  endedMs?: number;
   /** null while it waits or works. */
   exit?: number | null;
   files?: number;

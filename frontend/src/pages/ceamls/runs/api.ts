@@ -428,11 +428,15 @@ export const stopWaitingRun = async (
   if (latest.pod) {
     throw new ApiError(0, 'A runner took the run in this moment. Stop it again.');
   }
+  const now = Date.now();
   const ended = {
     ...record,
     id: run.id,
     exit: 130,
-    ended: Math.floor(Date.now() / 1000),
+    ended: Math.floor(now / 1000),
+    // The name that the runner gives it (cli/src/wire.rs).
+    // eslint-disable-next-line camelcase
+    ended_ms: now,
   };
   const res = await fetch(url, {
     method: 'PUT',

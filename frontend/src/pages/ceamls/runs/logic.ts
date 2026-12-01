@@ -135,9 +135,9 @@ const textOf = (v: unknown): string => (typeof v === 'string' ? v : '');
 const MOST_TIME = 8.64e12;
 const numberOf = (v: unknown): number =>
   typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 0;
-const timeOf = (v: unknown): number => {
+const timeOf = (v: unknown, most = MOST_TIME): number => {
   const n = numberOf(v);
-  return n <= MOST_TIME ? n : 0;
+  return n <= most ? n : 0;
 };
 
 const isObject = (v: unknown): v is Record<string, unknown> =>
@@ -173,6 +173,9 @@ export const readRun = (v: unknown): Run | undefined => {
     created: timeOf(v.created),
     started: timeOf(v.started),
     ended: timeOf(v.ended),
+    askedMs: timeOf(v.asked_ms, MOST_TIME * 1000),
+    startedMs: timeOf(v.started_ms, MOST_TIME * 1000),
+    endedMs: timeOf(v.ended_ms, MOST_TIME * 1000),
     exit: typeof exit === 'number' && Number.isInteger(exit) ? exit : null,
     files: numberOf(v.files),
     bytes: numberOf(v.bytes),
@@ -259,9 +262,32 @@ export const runState = (run: Run, pods: string[], jobs: string[], now: number):
   return { word: `Failed (${code})`, tone: 'bad' };
 };
 
-/** Seconds as "45 s", "12 min" or "3 h 20 min", the way `ceamls job list` writes them. */
-export const spanText = (seconds: number): string => {
-  const s = Math.max(0, Math.round(seconds));
+/**
+ * How long something took, in seconds. `exact` is false when the record has only whole
+ * seconds, as an older build of ceamls writes them.
+ */
+export type Span = { seconds: number; exact: boolean };
+
+/** A time that needs no parts of a second, such as how long until a runner leaves. */
+const wholeText = (seconds: number): string =>
+  spanText({ seconds: Math.round(seconds), exact: false });
+
+/**
+ * A time as "350 ms", "4.2 s", "45 s", "12 min" or "3 h 20 min", the way `ceamls job list`
+ * writes it. A time of 0 whole seconds is "<1 s".
+ */
+export const spanText = ({ seconds, exact }: Span): string => {
+  const ms = Math.max(0, Math.round(seconds * 1000));
+  if (exact && ms < 1000) {
+    return `${ms} ms`;
+  }
+  if (exact && ms < 10000) {
+    return `${(Math.floor(ms / 100) / 10).toFixed(1)} s`;
+  }
+  const s = Math.floor(ms / 1000);
+  if (s === 0) {
+    return '<1 s';
+  }
   if (s < 120) {
     return `${s} s`;
   }
@@ -274,21 +300,85 @@ export const spanText = (seconds: number): string => {
   return `${Math.floor(s / 86400)} days`;
 };
 
-/** How long the run waited before it started, in seconds. Undefined for a record with no times. */
-export const waited = (run: Run, now: number): number | undefined => {
-  if (!run.created) {
-    return undefined;
-  }
-  return (run.started || run.ended || now) - run.created;
+type Moment = { seconds: number; exact: boolean };
+
+// The time in milliseconds, when it is the same moment as the whole seconds. An
+// older build, or a page that stops a run, changes the seconds only.
+const moment = (seconds: number, ms = 0): Moment =>
+  ms && Math.floor(ms / 1000) === seconds
+    ? { seconds: ms / 1000, exact: true }
+    : { seconds, exact: false };
+
+const between = (from: Moment, to: Moment): Span => {
+  const exact = from.exact && to.exact;
+  const seconds = exact
+    ? to.seconds - from.seconds
+    : Math.floor(to.seconds) - Math.floor(from.seconds);
+  return { seconds: Math.max(0, seconds), exact };
 };
 
-/** How long the command worked, in seconds. Undefined when it never started. */
-export const ran = (run: Run, now: number): number | undefined => {
-  if (!run.started) {
+/**
+ * How long the run waited, from the moment the person started the command until the run
+ * started: for a runner, for room in the project, and for the files of the folder.
+ * Undefined when nobody knows: the record of an older build does not say when the person
+ * asked, and the end of a lost run is when someone saw that its runner was gone.
+ */
+export const waited = (run: Run, now: number): Span | undefined => {
+  if (!run.askedMs || (run.lost && !run.started)) {
     return undefined;
   }
-  return (run.ended || now) - run.started;
+  const asked = { seconds: run.askedMs / 1000, exact: true };
+  if (run.started) {
+    return between(asked, moment(run.started, run.startedMs));
+  }
+  // The time of a run that still waits or works counts in whole seconds.
+  return between(asked, run.ended ? moment(run.ended, run.endedMs) : moment(now));
 };
+
+/**
+ * How long the run worked, with the time its packages took. Undefined when it never
+ * started, and for a lost run.
+ */
+export const ran = (run: Run, now: number): Span | undefined => {
+  if (!run.started || run.lost) {
+    return undefined;
+  }
+  return between(
+    moment(run.started, run.startedMs),
+    run.ended ? moment(run.ended, run.endedMs) : moment(now),
+  );
+};
+
+/** When the person started the command, in seconds, as well as the record says it. */
+export const askedAt = (run: Run): number => (run.askedMs ? run.askedMs / 1000 : run.created ?? 0);
+
+/** The place of a run in the order of the starts. A run that has not started has the time it was asked for. */
+export const startOrder = (run: Run): number =>
+  run.started ? moment(run.started, run.startedMs).seconds : askedAt(run);
+
+/**
+ * The runs in the order of one value. A run with no value comes last in both directions.
+ * Of two runs with the same value, the newer one comes first.
+ */
+export const sortRuns = (
+  runs: Run[],
+  valueOf: (run: Run) => string | number | undefined,
+  direction: 'asc' | 'desc',
+): Run[] =>
+  runs
+    .map((run) => ({ run, value: valueOf(run) }))
+    .toSorted((a, b) => {
+      const newer = askedAt(b.run) - askedAt(a.run);
+      if (a.value === undefined || b.value === undefined) {
+        return Number(a.value === undefined) - Number(b.value === undefined) || newer;
+      }
+      const order =
+        typeof a.value === 'number' && typeof b.value === 'number'
+          ? a.value - b.value
+          : String(a.value).localeCompare(String(b.value));
+      return (direction === 'desc' ? -order : order) || newer;
+    })
+    .map(({ run }) => run);
 
 const PLAIN = /^[A-Za-z0-9_@%+=:,./-]+$/;
 // What a shell changes between double quotes.
@@ -487,7 +577,7 @@ export const runnerState = (pod: RunnerPod, runs: Run[], now: number): RunnerSta
     return {
       word: 'Idle',
       tone: 'idle',
-      next: left > 0 ? `Leaves in ${spanText(left)}` : 'Leaves now',
+      next: left > 0 ? `Leaves in ${wholeText(left)}` : 'Leaves now',
     };
   }
   if (!size.small) {
@@ -497,7 +587,7 @@ export const runnerState = (pod: RunnerPod, runs: Run[], now: number): RunnerSta
       tone: 'idle',
       next:
         left > 0
-          ? `Gives its CPUs and memory back in ${spanText(left)}`
+          ? `Gives its CPUs and memory back in ${wholeText(left)}`
           : 'Gives its CPUs and memory back now',
     };
   }
@@ -506,7 +596,7 @@ export const runnerState = (pod: RunnerPod, runs: Run[], now: number): RunnerSta
     word: 'Idle',
     tone: 'idle',
     next: `Holds no CPUs and no memory of the quota. ${
-      left > 0 ? `Leaves in ${spanText(left)}` : 'Leaves now'
+      left > 0 ? `Leaves in ${wholeText(left)}` : 'Leaves now'
     }`,
   };
 };

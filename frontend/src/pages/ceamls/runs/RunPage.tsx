@@ -31,6 +31,7 @@ import { ConfirmDeleteModal, Loading } from '#~/pages/ceamls/buckets/common';
 import { errorMessage } from '#~/pages/ceamls/vms/api';
 import { stopRun, stopWaitingRun } from './api';
 import {
+  askedAt,
   commandText,
   folderText,
   hasEnded,
@@ -248,7 +249,7 @@ const RunPage: React.FC = () => {
                         )}
                       </Row>
                       <Row term="Asked for">
-                        <At seconds={run.created} />
+                        <At seconds={askedAt(run)} />
                       </Row>
                       <Row term="Started">
                         <At seconds={run.started} />
