@@ -1,6 +1,7 @@
 import {
   FRAME,
   FrameDecoder,
+  MOST_FRAME,
   commandText,
   filesOf,
   filesPlace,
@@ -8,6 +9,10 @@ import {
   frameStart,
   isLost,
   isMine,
+  isPodName,
+  isThere,
+  readChangedFiles,
+  readRun,
   ran,
   runState,
   runnerSize,
@@ -17,6 +22,7 @@ import {
   spanText,
   waited,
 } from '#~/pages/ceamls/runs/logic';
+import { objectUrl } from '#~/pages/ceamls/buckets/api';
 import type { Run, RunnerPod } from '#~/pages/ceamls/runs/types';
 
 const text = (s: string): Uint8Array => new TextEncoder().encode(s);
@@ -166,14 +172,111 @@ describe('the state of a run', () => {
     expect(searchRuns(runs, 'train paper', describe)).toHaveLength(0);
   });
 
-  it('knows my runs by the email in the record or by my short name', () => {
-    expect(isMine(run({ person: 'Ada@morgan.edu' }), 'ada@morgan.edu', undefined)).toBe(true);
-    expect(isMine(run(), 'ada@morgan.edu', '0123456789abcdef')).toBe(true);
-    expect(isMine(run({ person: 'bo@morgan.edu' }), 'ada@morgan.edu', 'ffff')).toBe(false);
+  it('knows my runs by my place in the bucket, not by the email in a record', () => {
+    expect(isMine(run(), '0123456789abcdef')).toBe(true);
+    expect(isMine(run({ person: 'ada@morgan.edu' }), 'ffffffffffffffff')).toBe(false);
+    expect(isMine(run(), undefined)).toBe(false);
+  });
+});
+
+describe('a record that anyone in the project can write', () => {
+  const record = { id: 'k3v9x2ab', owner: '0123456789abcdef', exit: 0, pod: 'run-k3v9x2ab-x7x2p' };
+
+  it('keeps what ceamls writes', () => {
+    expect(readRun({ ...record, command: ['python', 'a b'], ended: 5, kept: true })).toMatchObject({
+      ...record,
+      command: ['python', 'a b'],
+      ended: 5,
+      kept: true,
+      detach: false,
+      person: '',
+    });
+    expect(readRun({ ...record, pod: '' })?.pod).toBe('');
+    expect(readRun({ ...record, exit: undefined })?.exit).toBeNull();
+  });
+
+  it.each([
+    null,
+    [],
+    'x',
+    { ...record, id: '../../x' },
+    { ...record, id: 'a; rm -rf ~' },
+    { ...record, id: '..' },
+    { ...record, owner: '..' },
+    { ...record, owner: 5 },
+    { ...record, pod: 'x/%2e%2e/%2e%2e/victim/pods/y/exec?command=sh&z=' },
+    { ...record, pod: '..' },
+    { ...record, pod: 'a"}' },
+  ])('leaves out %j', (value) => {
+    expect(readRun(value)).toBeUndefined();
+  });
+
+  it('gives a wrong value its default', () => {
+    const got = readRun({
+      ...record,
+      command: { map: 1 },
+      folder: {},
+      created: 1e300,
+      started: -5,
+      ended: 'now',
+      exit: 1.5,
+      files: null,
+      kept: 'yes',
+    });
+    expect(got).toMatchObject({
+      command: [],
+      folder: '',
+      created: 0,
+      started: 0,
+      ended: 0,
+      exit: null,
+      files: 0,
+      kept: false,
+    });
+    expect(commandText(readRun({ ...record, command: [null, 'ls', 5] }) ?? run())).toBe('ls');
+  });
+
+  it('keeps only the files that are inside the folder, each one once', () => {
+    const files = readChangedFiles([
+      { path: 'out/model.pt', size: 5 },
+      { path: 'out/model.pt', size: 6 },
+      { path: '../../../x', size: 1 },
+      { path: 'a/./b' },
+      { path: '/etc/passwd' },
+      { path: '' },
+      { path: 5 },
+      null,
+      { path: 'logs', dir: true },
+      { path: 'b', size: 'big' },
+    ]);
+    expect(files).toEqual([
+      { path: 'out/model.pt', size: 5, dir: false },
+      { path: 'logs', size: 0, dir: true },
+      { path: 'b', size: 0, dir: false },
+    ]);
+    expect(readChangedFiles({ path: 'x' })).toEqual([]);
+  });
+
+  it('gives no address to an object whose name leads elsewhere', () => {
+    expect(objectUrl('p', 'b', 'a/b c/d..e')).toBe(
+      '/ceamls/api/storage/p/buckets/b/objects/a/b%20c/d..e',
+    );
+    expect(() => objectUrl('p', 'b', '.ceamls/runs/x/../../../../../k8s/meta.json')).toThrow();
+    expect(() => objectUrl('p', 'b', './x')).toThrow();
   });
 });
 
 describe('a runner', () => {
+  it('can have a run when it starts or works, and is not leaving', () => {
+    expect(isThere(runner({ phase: 'Running' }))).toBe(true);
+    expect(isThere(runner({ phase: 'Pending' }))).toBe(true);
+    expect(isThere(runner({ phase: 'Succeeded' }))).toBe(false);
+    const leaving = runner({ phase: 'Running' });
+    leaving.metadata = { ...leaving.metadata, deletionTimestamp: '2026-11-30T00:00:00Z' };
+    expect(isThere(leaving)).toBe(false);
+    expect(isPodName('run-k3v9x2ab-x7x2p')).toBe(true);
+  });
+
   it('reads its size from the limits of the pod', () => {
     const size = runnerSize(
       runner({ limits: { cpu: '2001m', memory: '8Gi', 'nvidia.com/gpu': '1' } }),
@@ -262,5 +365,40 @@ describe('the files of a run', () => {
     );
     expect(filesPlace({ ...ended, detach: true }, false, false, 1110)).toBe('gone');
     expect(filesPlace(run(), false, false, 5000)).toBe('gone');
+  });
+});
+
+describe('output that is made to be slow or large', () => {
+  it('refuses a frame that is longer than any frame', () => {
+    const bytes = new Uint8Array(5);
+    bytes[0] = FRAME.OUT.charCodeAt(0);
+    new DataView(bytes.buffer).setUint32(1, MOST_FRAME + 1);
+    expect(() => new FrameDecoder().push(bytes)).toThrow();
+  });
+
+  it('joins a frame that comes one byte at a time, with the frames around it', () => {
+    const decoder = new FrameDecoder();
+    const all = join(
+      frame(FRAME.OUT, text('one')),
+      frame(FRAME.DONE),
+      frame(FRAME.ERR, text('three')),
+    );
+    const got = Array.from(all).flatMap((b) => decoder.push(new Uint8Array([b])));
+    expect(got.map((f) => [f.kind, read(f.payload)])).toEqual([
+      [FRAME.OUT, 'one'],
+      [FRAME.DONE, ''],
+      [FRAME.ERR, 'three'],
+    ]);
+  });
+
+  it('finds the start in 4 MiB of short frames with no end in less than a second', () => {
+    const one = frame(FRAME.OUT);
+    const bytes = new Uint8Array(4 * 1024 * 1024);
+    for (let at = 0; at + 5 <= bytes.length; at += 5) {
+      bytes.set(one, at);
+    }
+    const before = performance.now();
+    expect(frameStart(bytes)).toBe(-1);
+    expect(performance.now() - before).toBeLessThan(1000);
   });
 });

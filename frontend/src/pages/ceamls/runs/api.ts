@@ -11,12 +11,23 @@
 import * as React from 'react';
 import { k8sDeleteResource } from '@openshift/dynamic-plugin-sdk-utils';
 import type { K8sModelCommon } from '@openshift/dynamic-plugin-sdk-utils';
+import { K8sStatusError } from '@odh-dashboard/k8s-core';
 import { groupVersionKind } from '#~/api/k8sUtils';
 import { PodModel } from '#~/api/models';
 import useK8sWatchResourceList from '#~/utilities/useK8sWatchResourceList';
 import type { CustomWatchK8sResult } from '#~/types';
 import { ApiError, jsonCall, objectUrl, projectUrl, toApiError } from '#~/pages/ceamls/buckets/api';
-import { FRAME, FrameDecoder, RUNNER_LABEL, frame, frameStart } from './logic';
+import {
+  FRAME,
+  FrameDecoder,
+  RUNNER_LABEL,
+  frame,
+  frameStart,
+  hasEnded,
+  isPodName,
+  readChangedFiles,
+  readRun,
+} from './logic';
 import type { Frame } from './logic';
 import type { ChangedFile, Run, RunList, RunnerJob, RunnerPod } from './types';
 
@@ -82,8 +93,13 @@ const RECORDS = '.ceamls/runs';
 const recordKey = (run: Pick<Run, 'owner' | 'id'>, file: string): string =>
   `${RECORDS}/${run.owner}/${run.id}/${file}`;
 
-export const listRuns = (ns: string): Promise<RunList> =>
-  jsonCall<RunList>(`${projectUrl(ns)}/runs`);
+export const listRuns = async (ns: string): Promise<RunList> => {
+  const list = await jsonCall<{ bucket: string; runs: unknown[] }>(`${projectUrl(ns)}/runs`);
+  return {
+    bucket: list.bucket,
+    runs: list.runs.map(readRun).filter((r): r is Run => r !== undefined),
+  };
+};
 
 const FAST_MS = 3000;
 const SLOW_MS = 15000;
@@ -169,8 +185,7 @@ export const readChanged = async (ns: string, bucket: string, run: Run): Promise
   if (!res.ok || res.redirected) {
     throw new ApiError(res.status, `The list of the files could not be read (${res.status})`);
   }
-  const list: unknown = await res.json();
-  return Array.isArray(list) ? list : [];
+  return readChangedFiles(await res.json());
 };
 
 /** The page shows at most this much of an output: its end. */
@@ -228,6 +243,9 @@ const ERROR = 3;
 const SESSION_COMMAND = ['/opt/ceamls/ceamls', 'runner', 'session', '--dir', '/ceamls'];
 
 const sessionUrl = (ns: string, pod: string): string => {
+  if (!isPodName(pod)) {
+    throw new Error('The record of the run does not name a runner.');
+  }
   const query = new URLSearchParams({ container: 'run', stdin: 'true', stdout: 'true' });
   SESSION_COMMAND.forEach((word) => query.append('command', word));
   return `${window.location.protocol.replace(/^http/i, 'ws')}//${
@@ -265,7 +283,13 @@ export const askRunner = (
   ask: Ask,
   { onFrame, onEnd }: SessionHandlers,
 ): Session => {
-  const ws = new WebSocket(sessionUrl(ns, pod), ['v4.channel.k8s.io']);
+  let ws: WebSocket;
+  try {
+    ws = new WebSocket(sessionUrl(ns, pod), ['v4.channel.k8s.io']);
+  } catch (e) {
+    onEnd(e instanceof Error ? e.message : String(e));
+    return { close: () => undefined };
+  }
   ws.binaryType = 'arraybuffer';
   const decoder = new FrameDecoder();
   const text = new TextDecoder();
@@ -307,7 +331,14 @@ export const askRunner = (
     if (bytes[0] !== STDOUT) {
       return;
     }
-    for (const f of decoder.push(bytes.subarray(1))) {
+    let frames: Frame[];
+    try {
+      frames = decoder.push(bytes.subarray(1));
+    } catch (err) {
+      end(err instanceof Error ? err.message : String(err));
+      return;
+    }
+    for (const f of frames) {
       if (f.kind === FRAME.FAIL) {
         send(FRAME.BYE);
         end(text.decode(f.payload));
@@ -369,10 +400,41 @@ export const stopWaitingRun = async (
   run: Run,
   helper?: string,
 ): Promise<void> => {
-  await deleteRunnerJob(ns, `run-${run.id}`).catch(() => undefined);
-  const { owner, ...record } = run;
-  const ended = { ...record, exit: 130, ended: Math.floor(Date.now() / 1000) };
-  const res = await fetch(objectUrl(ns, bucket, recordKey({ owner, id: run.id }, 'meta.json')), {
+  await deleteRunnerJob(ns, `run-${run.id}`).catch((e: unknown) => {
+    // Without its Job the run has no runner to come, which is what a stop wants.
+    if (!(e instanceof K8sStatusError && e.statusObject.code === 404)) {
+      throw e;
+    }
+  });
+  const url = objectUrl(ns, bucket, recordKey(run, 'meta.json'));
+  // The record as it is now and with all it has: the list leaves out what
+  // the page does not show, and the run may have got a runner meanwhile.
+  const kept = await fetch(url, { credentials: 'same-origin' });
+  if (!kept.ok || kept.redirected) {
+    throw new ApiError(kept.status, `The record of the run could not be read (${kept.status})`);
+  }
+  const record: unknown = await kept.json();
+  const latest = readRun(
+    typeof record === 'object' && record !== null
+      ? { ...record, id: run.id, owner: run.owner }
+      : undefined,
+  );
+  if (typeof record !== 'object' || !latest) {
+    throw new ApiError(0, 'The record of the run could not be read.');
+  }
+  if (hasEnded(latest)) {
+    return;
+  }
+  if (latest.pod) {
+    throw new ApiError(0, 'A runner took the run in this moment. Stop it again.');
+  }
+  const ended = {
+    ...record,
+    id: run.id,
+    exit: 130,
+    ended: Math.floor(Date.now() / 1000),
+  };
+  const res = await fetch(url, {
     method: 'PUT',
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'fetch' },
@@ -391,7 +453,8 @@ export const stopWaitingRun = async (
 // ---------------------------------------------------------------------
 
 export const usageQueries = (ns: string, pod: string): { cpu: string; memory: string } => {
-  const sel = `{namespace="${ns}",pod="${pod}",container="run"}`;
+  const name = isPodName(pod) ? pod : '';
+  const sel = `{namespace="${ns}",pod="${name}",container="run"}`;
   return {
     cpu: `sum(rate(container_cpu_usage_seconds_total${sel}[2m]))`,
     memory: `sum(container_memory_working_set_bytes${sel})`,

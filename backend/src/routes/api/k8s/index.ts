@@ -10,6 +10,7 @@ import {
 import { KubeFastifyInstance, OauthFastifyRequest } from '../../../types';
 import { logRequestDetails } from '../../../utils/fileUtils';
 import { stripEmptyJsonContentType } from '../../../utils/k8sRequestBody';
+import { isSafeKubePath } from '../../../utils/kubePath';
 
 export default async (fastify: KubeFastifyInstance): Promise<void> => {
   const kc = fastify.kube.config;
@@ -51,6 +52,10 @@ export default async (fastify: KubeFastifyInstance): Promise<void> => {
 
       const data = JSON.stringify(req.body);
       const kubeUri = req.params['*'];
+      if (!isSafeKubePath(kubeUri)) {
+        reply.code(400).send(toK8sFailureStatus(400, 'The path is not valid'));
+        return reply;
+      }
       let url = `${cluster?.server}/${kubeUri}`;
 
       // Apply query params

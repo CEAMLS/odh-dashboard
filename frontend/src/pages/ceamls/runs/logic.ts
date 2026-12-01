@@ -33,19 +33,46 @@ export const frame = (kind: string, payload: Uint8Array = new Uint8Array(0)): Ui
   return out;
 };
 
+/**
+ * No frame is longer than this. The longest is EXIT, with the list of up to
+ * 100,000 files. Anyone in the project can start a pod that answers as a
+ * runner does, and a length can say 4 GiB.
+ */
+export const MOST_FRAME = 64 * 1024 * 1024;
+
 /** Frames out of bytes that arrive in pieces of any size. */
 export class FrameDecoder {
-  private buf = new Uint8Array(0);
+  private pieces: Uint8Array[] = [];
 
+  private held = 0;
+
+  /** How many bytes the next frame needs, as far as they tell it. */
+  private needed = 5;
+
+  /** Throws when a frame is longer than any frame can be. */
   push(bytes: Uint8Array): Frame[] {
-    const all = new Uint8Array(this.buf.length + bytes.length);
-    all.set(this.buf);
-    all.set(bytes, this.buf.length);
+    this.pieces.push(bytes);
+    this.held += bytes.length;
+    // A long frame comes in many pieces. They are joined once, when all of it is there.
+    if (this.held < this.needed) {
+      return [];
+    }
+    const all = new Uint8Array(this.held);
+    let end = 0;
+    this.pieces.forEach((p) => {
+      all.set(p, end);
+      end += p.length;
+    });
     const frames: Frame[] = [];
     let at = 0;
+    this.needed = 5;
     while (all.length - at >= 5) {
       const len = new DataView(all.buffer, all.byteOffset + at + 1, 4).getUint32(0);
+      if (len > MOST_FRAME) {
+        throw new Error('The runner sent something that is not an answer.');
+      }
       if (all.length - at < 5 + len) {
+        this.needed = 5 + len;
         break;
       }
       frames.push({
@@ -54,7 +81,9 @@ export class FrameDecoder {
       });
       at += 5 + len;
     }
-    this.buf = all.subarray(at);
+    const rest = all.subarray(at);
+    this.pieces = rest.length > 0 ? [rest] : [];
+    this.held = rest.length;
     return frames;
   }
 }
@@ -71,21 +100,107 @@ const OUTPUT_KINDS = [FRAME.OUT, FRAME.ERR, FRAME.INFO].map((k) => k.charCodeAt(
  */
 export const frameStart = (bytes: Uint8Array): number => {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const most = Math.min(bytes.length, MOST + 5);
-  for (let start = 0; start < most; start++) {
-    let at = start;
-    while (at + 5 <= bytes.length && OUTPUT_KINDS.includes(bytes[at])) {
+  // From the end to the start, so each place is looked at once: whole frames
+  // go on from a place when its frame ends at a place from which they do.
+  const good = new Uint8Array(bytes.length + 1);
+  good[bytes.length] = 1;
+  for (let at = bytes.length - 5; at >= 0; at--) {
+    if (OUTPUT_KINDS.includes(bytes[at])) {
       const len = view.getUint32(at + 1);
-      if (len > MOST) {
-        break;
+      if (len <= MOST && at + 5 + len <= bytes.length) {
+        good[at] = good[at + 5 + len];
       }
-      at += 5 + len;
-    }
-    if (at === bytes.length) {
-      return start;
     }
   }
-  return -1;
+  return good.subarray(0, Math.min(bytes.length, MOST + 5)).indexOf(1);
+};
+
+// ---------------------------------------------------------------------
+// What the bucket says. Anyone in the project can write any object in its
+// bucket, so a record is only what somebody wrote. The page that reads it
+// may belong to a person with more rights, such as an administrator. Its
+// words go into addresses and into commands to copy, so each word has to
+// have the form that `ceamls` gives it.
+// ---------------------------------------------------------------------
+
+const RUN_ID = /^[a-z0-9]{1,32}$/;
+const OWNER = /^[0-9a-f]{16}$/;
+const POD_NAME = /^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$/;
+
+/** A name that a pod can have. It has no `/`, `%` or `?`, and is not `..`. */
+export const isPodName = (name: string): boolean => POD_NAME.test(name);
+
+const textOf = (v: unknown): string => (typeof v === 'string' ? v : '');
+// The end of what a date can hold, in seconds.
+const MOST_TIME = 8.64e12;
+const numberOf = (v: unknown): number =>
+  typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 0;
+const timeOf = (v: unknown): number => {
+  const n = numberOf(v);
+  return n <= MOST_TIME ? n : 0;
+};
+
+const isObject = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/** The record of a run, or undefined when it is not one that `ceamls` writes. */
+export const readRun = (v: unknown): Run | undefined => {
+  if (!isObject(v)) {
+    return undefined;
+  }
+  const id = textOf(v.id);
+  const owner = textOf(v.owner);
+  const pod = textOf(v.pod);
+  if (!RUN_ID.test(id) || !OWNER.test(owner) || (pod && !isPodName(pod))) {
+    return undefined;
+  }
+  const { exit } = v;
+  return {
+    id,
+    owner,
+    pod,
+    command: Array.isArray(v.command)
+      ? v.command.filter((w): w is string => typeof w === 'string')
+      : [],
+    folder: textOf(v.folder),
+    inside: textOf(v.inside),
+    size: textOf(v.size),
+    person: textOf(v.person),
+    image: textOf(v.image),
+    detach: v.detach === true,
+    lost: v.lost === true,
+    kept: v.kept === true,
+    created: timeOf(v.created),
+    started: timeOf(v.started),
+    ended: timeOf(v.ended),
+    exit: typeof exit === 'number' && Number.isInteger(exit) ? exit : null,
+    files: numberOf(v.files),
+    bytes: numberOf(v.bytes),
+  };
+};
+
+/** A path inside the folder, as the list of the files of a run has it. */
+const isInside = (path: string): boolean =>
+  path !== '' && path.split('/').every((part) => part !== '' && part !== '.' && part !== '..');
+
+/** The files in `changed.json`, without the entries that are no files of a run. */
+export const readChangedFiles = (v: unknown): ChangedFile[] => {
+  if (!Array.isArray(v)) {
+    return [];
+  }
+  const seen = new Set<string>();
+  const files: ChangedFile[] = [];
+  v.forEach((f: unknown) => {
+    if (!isObject(f)) {
+      return;
+    }
+    const path = textOf(f.path);
+    if (isInside(path) && !seen.has(path)) {
+      seen.add(path);
+      files.push({ path, size: numberOf(f.size), dir: f.dir === true });
+    }
+  });
+  return files;
 };
 
 // ---------------------------------------------------------------------
@@ -196,10 +311,12 @@ export const folderText = (run: Run): string => {
 export const personOf = (run: Run, people: Record<string, string>): string =>
   run.person || people[run.owner] || run.owner;
 
-/** The run is one of mine: by the email in the record, or by my short name. */
-export const isMine = (run: Run, email: string, owner: string | undefined): boolean =>
-  (!!run.person && run.person.toLowerCase() === email.toLowerCase()) ||
-  (!!owner && run.owner === owner);
+/**
+ * The run is one of mine: its record is in my place in the bucket, where
+ * my `ceamls job` looks. The email in a record is only for reading.
+ */
+export const isMine = (run: Run, owner: string | undefined): boolean =>
+  !!owner && run.owner === owner;
 
 /** The runs that have every word of the search in their id, command, folder, person or state. */
 export const searchRuns = (runs: Run[], text: string, describe: (run: Run) => string[]): Run[] => {
@@ -286,6 +403,13 @@ const keepSeconds = (pod: RunnerPod): number => {
   const at = command.indexOf('--keep');
   return at >= 0 ? Number(command[at + 1]) || 0 : 0;
 };
+
+/**
+ * A run can still work in this pod. The rule is the one of `ceamls`
+ * (`is_there` in cli/src/cmd/run.rs), so both say the same about a run.
+ */
+export const isThere = (pod: RunnerPod): boolean =>
+  !pod.metadata?.deletionTimestamp && ['Pending', 'Running'].includes(pod.status?.phase ?? '');
 
 export const runnerPerson = (pod: RunnerPod): string =>
   pod.metadata?.annotations?.[`${LABEL}runner-person`] ?? '';

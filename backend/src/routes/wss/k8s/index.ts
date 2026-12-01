@@ -4,6 +4,7 @@ import { getDirectCallOptions } from '../../../utils/directCallUtils';
 import { getAccessToken } from '../../../utils/directCallUtils';
 import { ClientRequest, IncomingMessage } from 'http';
 import https from 'https';
+import { isOwnOrigin, isSafeKubePath } from '../../../utils/kubePath';
 
 const base64 = (data: string): string =>
   // This usage of toString is fine for decoding
@@ -72,6 +73,8 @@ const activeConnections = new Map<string, TrackedConnection>();
 
 // Constants for connection management (exported for testing)
 export const CONNECTION_TIMEOUT_MS = 10000; // 10 seconds to establish connection
+// CEAMLS: bytes that wait for a client before the cluster has to wait
+export const MOST_BUFFERED = 8 * 1024 * 1024;
 export const HEARTBEAT_INTERVAL_MS = 30000; // 30 seconds between heartbeats (matches OpenShift Console)
 
 export default async (fastify: KubeFastifyInstance): Promise<void> => {
@@ -85,8 +88,19 @@ export default async (fastify: KubeFastifyInstance): Promise<void> => {
         Params: { '*': string; [key: string]: string };
         Body: { [key: string]: unknown };
       }>,
-    ) =>
-      getDirectCallOptions(fastify, req, '').then((requestOptions) => {
+    ) => {
+      // CEAMLS: see utils/kubePath.ts.
+      const refused = !isSafeKubePath(req.params['*'])
+        ? 'The path is not valid'
+        : !isOwnOrigin(req.headers.origin, req.headers.host, process.env.GATEWAY_DOMAIN)
+        ? 'The page is not from this address'
+        : undefined;
+      if (refused) {
+        fastify.log.warn({ origin: req.headers.origin }, `WebSocket refused: ${refused}`);
+        connection.close(1008, refused);
+        return Promise.resolve();
+      }
+      return getDirectCallOptions(fastify, req, '').then((requestOptions) => {
         const source = connection;
         const kubeUri = req.params['*'];
         const connectionId = `${req.id}-${kubeUri}`;
@@ -177,6 +191,10 @@ export default async (fastify: KubeFastifyInstance): Promise<void> => {
             tracked.heartbeatInterval = null;
           }
 
+          // A paused socket would not hear the answer to its close.
+          if (target.isPaused) {
+            target.resume();
+          }
           closeWebSocket(source, code, reason);
           closeWebSocket(target, code, reason);
           activeConnections.delete(connectionId);
@@ -280,8 +298,18 @@ export default async (fastify: KubeFastifyInstance): Promise<void> => {
           // Forward directly - fail fast if client can't receive
           if (source.readyState === WebSocket.OPEN) {
             try {
-              source.send(data, { binary });
+              // CEAMLS: a client that reads slower than the cluster sends
+              // makes the cluster wait, so what it has not read does not
+              // fill the memory of the hub.
+              source.send(data, { binary }, () => {
+                if (target.isPaused && source.bufferedAmount < MOST_BUFFERED / 2) {
+                  target.resume();
+                }
+              });
               metrics.messagesSent++;
+              if (source.bufferedAmount > MOST_BUFFERED && !target.isPaused) {
+                target.pause();
+              }
             } catch (error) {
               fastify.log.error(
                 {
@@ -450,6 +478,7 @@ export default async (fastify: KubeFastifyInstance): Promise<void> => {
             }
           }
         });
-      }),
+      });
+    },
   );
 };

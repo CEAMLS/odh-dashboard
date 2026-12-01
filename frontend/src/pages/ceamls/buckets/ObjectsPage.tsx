@@ -45,6 +45,7 @@ import {
   deleteObject,
   deletePrefix,
   listObjects,
+  isSafeKey,
   objectUrl,
   toApiError,
   uploadObject,
@@ -111,7 +112,11 @@ const EntryRow: React.FC<RowProps> = ({ ns, bucket, entry, openFolder, remove })
                   { title: 'Delete folder', onClick: () => remove(entry), isDanger: true },
                 ]
               : [
-                  { title: 'Download', onClick: download },
+                  {
+                    title: 'Download',
+                    onClick: download,
+                    isDisabled: !isSafeKey(entry.key),
+                  },
                   { isSeparator: true },
                   { title: 'Delete', onClick: () => remove(entry), isDanger: true },
                 ]

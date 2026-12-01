@@ -69,7 +69,20 @@ export const toApiError = (e: unknown): ApiError => {
 
 const enc = encodeURIComponent;
 
-export const encodeKey = (key: string): string => key.split('/').map(enc).join('/');
+/**
+ * The browser goes up one level for a part `..` of an address, also when it
+ * is encoded. An object with such a part in its name would give the
+ * address of something else, so it has none.
+ */
+export const isSafeKey = (key: string): boolean =>
+  !key.split('/').some((part) => part === '.' || part === '..');
+
+export const encodeKey = (key: string): string => {
+  if (!isSafeKey(key)) {
+    throw new ApiError(0, `The name ${key} has a part that is "." or "..". Use an S3 client.`);
+  }
+  return key.split('/').map(enc).join('/');
+};
 
 export const projectUrl = (ns: string): string => `${BASE}/${enc(ns)}`;
 
@@ -143,13 +156,13 @@ export const listObjects = (
   return jsonCall<ObjectPage>(`${bucketUrl(ns, bucket)}/objects?${q.toString()}`);
 };
 
-export const deleteObject = (
+export const deleteObject = async (
   ns: string,
   bucket: string,
   key: string,
 ): Promise<{ deleted: number }> => jsonCall(objectUrl(ns, bucket, key), { method: 'DELETE' });
 
-export const deletePrefix = (
+export const deletePrefix = async (
   ns: string,
   bucket: string,
   prefix: string,

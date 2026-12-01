@@ -1,7 +1,8 @@
 // CEAMLS: the CPU and the memory that one run used, over the time it
-// worked. The numbers are those of the container `run` of its runner pod,
-// so a run that shared the pod with nothing else. The tiles are those of a
-// virtual machine (vms/UsageCard.tsx).
+// worked. The numbers are those of the container `run` of its runner pod.
+// No other run works in it at the same time, but the runner itself counts,
+// and so does the memory that the runs before this one left in use. The
+// tiles are those of a virtual machine (vms/UsageCard.tsx).
 import * as React from 'react';
 import { Card, CardBody, CardTitle, Content, Grid, GridItem } from '@patternfly/react-core';
 import { formatBytes } from '#~/pages/ceamls/buckets/format';
@@ -17,6 +18,9 @@ type Props = {
   working: boolean;
   now: number;
 };
+
+/** The seconds that one CPU number covers: the `[2m]` of usageQueries. */
+const CPU_MEAN = 120;
 
 const peak = (points: Point[]): number | undefined =>
   points.length ? Math.max(...points.map((p) => p.y)) : undefined;
@@ -38,8 +42,13 @@ const RunUsageCard: React.FC<Props> = ({ ns, run, working, now }) => {
   const queries = React.useMemo(() => usageQueries(ns, run.pod ?? ''), [ns, run.pod]);
   const [cpuAll, cpuLoaded] = useSeries(active, ns, queries.cpu, range, end * 1000);
   const [memoryAll, memoryLoaded] = useSeries(active, ns, queries.memory, range, end * 1000);
-  // The pod may have run other commands before this one.
-  const cpu = React.useMemo(() => cpuAll.filter((p) => p.x >= started * 1000), [cpuAll, started]);
+  // The pod may have run other commands before this one. Each CPU number is
+  // the mean of the two minutes before it, so the first that has nothing of
+  // another command comes two minutes after the start.
+  const cpu = React.useMemo(
+    () => cpuAll.filter((p) => p.x >= (started + CPU_MEAN) * 1000),
+    [cpuAll, started],
+  );
   const memory = React.useMemo(
     () => memoryAll.filter((p) => p.x >= started * 1000),
     [memoryAll, started],
@@ -90,7 +99,7 @@ const RunUsageCard: React.FC<Props> = ({ ns, run, working, now }) => {
               </GridItem>
               <GridItem md={6}>
                 <Tile
-                  title="Memory"
+                  title="Memory of the runner"
                   big={memoryValue !== undefined ? formatBytes(memoryValue) : '—'}
                   small={word}
                 >
@@ -106,7 +115,10 @@ const RunUsageCard: React.FC<Props> = ({ ns, run, working, now }) => {
             <Content component="small" className="pf-v6-u-mt-sm">
               {working
                 ? 'From the start of the command until now. Updates every 30 seconds.'
-                : 'From the start of the command to its end.'}
+                : 'From the start of the command to its end.'}{' '}
+              {seconds < CPU_MEAN + 30
+                ? 'A CPU number is the mean of two minutes, so the first comes after that.'
+                : ''}
             </Content>
           </>
         )}

@@ -6,7 +6,7 @@
 // and then every new piece. When the run has ended, the output comes from
 // its record in the bucket. A long output shows its last 4 MiB.
 import * as React from 'react';
-import { Card, CardBody, CardTitle, Content } from '@patternfly/react-core';
+import { Button, Card, CardBody, CardTitle, Content } from '@patternfly/react-core';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
@@ -23,10 +23,15 @@ type Props = {
   run: Run;
   /** The run works or waits, and its runner or its Job is there. */
   live: boolean;
+  /**
+   * The cluster said whether `live` is so. The pod in a record is only
+   * what somebody wrote, so nothing is asked of it before that.
+   */
+  known: boolean;
 };
 
 /** Where the output comes from now. */
-type Source = 'waiting' | 'runner' | 'record';
+type Source = 'unknown' | 'waiting' | 'runner' | 'record';
 
 type Phase =
   | { at: 'reading' }
@@ -39,6 +44,18 @@ type Phase =
 const ESC = String.fromCharCode(27);
 const DIM = `${ESC}[2m`;
 const RESET = `${ESC}[0m`;
+// Clears the terminal in its place among the writes. `reset()` acts at
+// once, and what still waits to be written would come after it.
+const CLEAR = `${ESC}c`;
+
+/** The lines that the terminal keeps. */
+const MOST_LINES = 100000;
+/**
+ * The bytes that may wait for the terminal. A command can write faster than
+ * the terminal shows, and xterm.js drops all that comes after 50 MB. Over
+ * this much, the page stops listening and asks for the end again.
+ */
+const MOST_WAITING = 16 * 1024 * 1024;
 
 // A runner writes the record of a run into the bucket a moment after the run ends.
 const RECORD_TRIES = 15;
@@ -46,7 +63,7 @@ const RECORD_WAIT_MS = 2000;
 const RUNNER_TRIES = 5;
 const RUNNER_WAIT_MS = 3000;
 
-const OutputCard: React.FC<Props> = ({ ns, bucket, run, live }) => {
+const OutputCard: React.FC<Props> = ({ ns, bucket, run, live, known }) => {
   const holder = React.useRef<HTMLDivElement>(null);
   const term = React.useRef<Terminal | null>(null);
   const fit = React.useRef<FitAddon | null>(null);
@@ -54,14 +71,26 @@ const OutputCard: React.FC<Props> = ({ ns, bucket, run, live }) => {
   const whole = React.useRef(false);
   const [phase, setPhase] = React.useState<Phase>({ at: 'reading' });
   const [skipped, setSkipped] = React.useState(0);
+  // The terminal holds as many lines as it keeps, so the first ones are gone.
+  const [full, setFull] = React.useState(false);
+  // A new number reads the output again.
   const [attempt, setAttempt] = React.useState(0);
+  // The tries since the last one that got something.
+  const tries = React.useRef(0);
+  // The bytes that wait for the terminal.
+  const queued = React.useRef(0);
   // The lines of an output that is whole. The box is as tall as they need, up to its limit.
   const [lines, setLines] = React.useState<number | undefined>(undefined);
 
   const { id, owner } = run;
   const pod = run.pod ?? '';
   const started = !!run.started;
-  const source: Source = !live ? 'record' : started && pod ? 'runner' : 'waiting';
+  let source: Source = 'unknown';
+  if (known && !live) {
+    source = 'record';
+  } else if (known) {
+    source = started && pod ? 'runner' : 'waiting';
+  }
   // A run that ended a moment ago, or that was lost: its record may still be on its way.
   const fresh = !run.ended || Date.now() / 1000 - run.ended < 60;
 
@@ -76,7 +105,7 @@ const OutputCard: React.FC<Props> = ({ ns, bucket, run, live }) => {
       convertEol: true,
       fontSize: 13,
       fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
-      scrollback: 100000,
+      scrollback: MOST_LINES,
       theme: { background: '#061a3a', cursor: '#061a3a' },
     });
     const f = new FitAddon();
@@ -102,10 +131,16 @@ const OutputCard: React.FC<Props> = ({ ns, bucket, run, live }) => {
     whole.current = false;
     setAttempt(0);
     setSkipped(0);
+    setFull(false);
     setLines(undefined);
     setPhase({ at: 'reading' });
-    term.current?.reset();
+    term.current?.write(CLEAR);
   }, [ns, owner, id]);
+
+  // Another place to read from begins with all its tries.
+  React.useEffect(() => {
+    tries.current = 0;
+  }, [ns, owner, id, pod, source]);
 
   React.useEffect(() => {
     if (whole.current) {
@@ -113,7 +148,15 @@ const OutputCard: React.FC<Props> = ({ ns, bucket, run, live }) => {
     }
     const write = (f: Frame) => {
       if (f.kind === FRAME.OUT || f.kind === FRAME.ERR) {
-        term.current?.write(f.payload);
+        const t = term.current;
+        const size = f.payload.length;
+        queued.current += size;
+        t?.write(f.payload, () => {
+          queued.current -= size;
+          if (t.buffer.active.length >= MOST_LINES + t.rows) {
+            setFull(true);
+          }
+        });
       } else if (f.kind === FRAME.INFO) {
         // What the runner says about the run, not what the command wrote.
         term.current?.write(`${DIM}${new TextDecoder().decode(f.payload)}${RESET}\n`);
@@ -124,7 +167,14 @@ const OutputCard: React.FC<Props> = ({ ns, bucket, run, live }) => {
     const again = (ms: number) => {
       timer = setTimeout(() => setAttempt((n) => n + 1), ms);
     };
+    // The terminal shows what it has first. Then the end of the output comes again.
+    const catchUp = () => {
+      timer = setTimeout(() => (queued.current > 0 ? catchUp() : again(0)), 200);
+    };
 
+    if (source === 'unknown') {
+      return undefined;
+    }
     if (source === 'waiting') {
       setPhase({ at: 'waiting' });
       return undefined;
@@ -143,8 +193,10 @@ const OutputCard: React.FC<Props> = ({ ns, bucket, run, live }) => {
             if (!begun) {
               // Another try before this one may have left a part in the terminal.
               begun = true;
-              term.current?.reset();
+              tries.current = 0;
+              term.current?.write(CLEAR);
               setSkipped(0);
+              setFull(false);
               setPhase({ at: 'following' });
             }
             if (f.kind === FRAME.ANSWER) {
@@ -163,8 +215,13 @@ const OutputCard: React.FC<Props> = ({ ns, bucket, run, live }) => {
               }
             } else if (f.kind === FRAME.EXIT) {
               ended = true;
-            } else {
+            } else if (!over) {
               write(f);
+              if (queued.current > MOST_WAITING) {
+                over = true;
+                session.close();
+                catchUp();
+              }
             }
           },
           onEnd: (error) => {
@@ -175,9 +232,10 @@ const OutputCard: React.FC<Props> = ({ ns, bucket, run, live }) => {
               // With no EXIT frame the run had ended already, and the runner sent all of it.
               whole.current = true;
               setPhase({ at: 'shown' });
-            } else if (attempt < RUNNER_TRIES) {
+            } else if (tries.current < RUNNER_TRIES) {
               // The runner may have left, or the run ended in this moment.
               // The record says which, and then the output comes from it.
+              tries.current += 1;
               again(RUNNER_WAIT_MS);
             } else {
               setPhase({ at: 'failed', why: error });
@@ -201,7 +259,8 @@ const OutputCard: React.FC<Props> = ({ ns, bucket, run, live }) => {
           return;
         }
         if (!stored) {
-          if (fresh && attempt < RECORD_TRIES) {
+          if (fresh && tries.current < RECORD_TRIES) {
+            tries.current += 1;
             again(RECORD_WAIT_MS);
           } else {
             setPhase({
@@ -213,7 +272,7 @@ const OutputCard: React.FC<Props> = ({ ns, bucket, run, live }) => {
           }
           return;
         }
-        term.current?.reset();
+        term.current?.write(CLEAR);
         stored.frames.forEach(write);
         // xterm.js writes a moment later. An empty write tells when it is done.
         term.current?.write('', () => {
@@ -263,6 +322,11 @@ const OutputCard: React.FC<Props> = ({ ns, bucket, run, live }) => {
     default:
       line = phase.why;
   }
+  const readAgain = () => {
+    tries.current = 0;
+    setPhase({ at: 'reading' });
+    setAttempt((n) => n + 1);
+  };
   const hidden = phase.at === 'waiting' || phase.at === 'none';
   // 13 px letters are 17 px high in xterm.js. The box has 8 px of padding on each side.
   const fitted = lines === undefined ? undefined : Math.max(lines, 3) * 17 + 16;
@@ -278,13 +342,21 @@ const OutputCard: React.FC<Props> = ({ ns, bucket, run, live }) => {
             data-testid="ceamls-run-output-line"
             aria-live="polite"
           >
-            {line}
+            {line}{' '}
+            {phase.at === 'failed' && (
+              <Button variant="link" isInline onClick={readAgain}>
+                Read it again
+              </Button>
+            )}
           </Content>
         )}
-        {skipped > 0 && (
+        {(skipped > 0 || full) && (
           <Content component="p" className="pf-v6-u-mb-sm" data-testid="ceamls-run-output-cut">
-            This is the end of a long output. The first {formatBytes(skipped)} are not shown. The
-            whole output: <code>ceamls job logs {id}</code>
+            This is the end of a long output.{' '}
+            {full
+              ? `Only the last ${MOST_LINES.toLocaleString()} lines are shown.`
+              : `The first ${formatBytes(skipped)} are not shown.`}{' '}
+            The whole output: <code>ceamls job logs {id}</code>
           </Content>
         )}
         <div

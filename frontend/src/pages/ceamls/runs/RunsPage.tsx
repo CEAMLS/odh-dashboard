@@ -255,14 +255,14 @@ const RunsPage: React.FC = () => {
       ),
     [data.pods],
   );
-  const { runs, people, me, myOwner, stateOf } = data;
+  const { runs, people, myOwner, stateOf } = data;
   const shown = React.useMemo(
     () =>
-      searchRuns(mine ? runs.filter((r) => isMine(r, me, myOwner)) : runs, search, (r) => [
+      searchRuns(mine ? runs.filter((r) => isMine(r, myOwner)) : runs, search, (r) => [
         personOf(r, people),
         stateOf(r).word,
       ]),
-    [runs, mine, me, myOwner, search, people, stateOf],
+    [runs, mine, myOwner, search, people, stateOf],
   );
   const stopState = toStop ? runnerState(toStop, runs, data.now) : undefined;
 

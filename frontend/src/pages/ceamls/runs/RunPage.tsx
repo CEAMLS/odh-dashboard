@@ -115,7 +115,7 @@ const RunPage: React.FC = () => {
   const waiting = live && !run.started;
   const podIsThere = !!run.pod && data.podNames.includes(run.pod);
   const person = personOf(run, data.people);
-  const mine = isMine(run, data.me, data.myOwner);
+  const mine = isMine(run, data.myOwner);
   const timed = !!run.ended || live;
   const waitedFor = timed || run.started ? waited(run, data.now) : undefined;
   const ranFor = timed ? ran(run, data.now) : undefined;
@@ -167,7 +167,7 @@ const RunPage: React.FC = () => {
       loaded
       empty={false}
       headerAction={
-        live ? (
+        live && data.clusterLoaded ? (
           <Button
             variant="secondary"
             isDanger
@@ -181,6 +181,13 @@ const RunPage: React.FC = () => {
     >
       <PageSection hasBodyWrapper={false}>
         <Flex direction={{ default: 'column' }} gap={{ default: 'gapLg' }}>
+          {data.clusterError && !hasEnded(run) && (
+            <FlexItem>
+              <Alert variant="warning" isInline title="The page could not read the runners">
+                {data.clusterError.message}
+              </Alert>
+            </FlexItem>
+          )}
           {state.word === 'Lost' && (
             <FlexItem>
               <Alert
@@ -205,7 +212,13 @@ const RunPage: React.FC = () => {
             </FlexItem>
           )}
           <FlexItem>
-            <OutputCard ns={ns} bucket={data.bucket} run={run} live={live} />
+            <OutputCard
+              ns={ns}
+              bucket={data.bucket}
+              run={run}
+              live={live}
+              known={data.clusterLoaded || hasEnded(run)}
+            />
           </FlexItem>
           <FlexItem>
             <Grid hasGutter>

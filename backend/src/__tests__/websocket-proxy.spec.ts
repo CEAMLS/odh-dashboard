@@ -83,7 +83,7 @@ describe('WebSocket K8s Proxy', () => {
     mockRequest = {
       id: 'test-request-id',
       params: {
-        '*': 'api/v1/namespaces?watch=true',
+        '*': 'api/v1/namespaces',
       },
       query: {
         watch: 'true',
@@ -343,7 +343,11 @@ describe('WebSocket K8s Proxy', () => {
       const testData = Buffer.from('test message');
       messageHandler(testData, false);
 
-      expect(mockSourceSocket.send).toHaveBeenCalledWith(testData, { binary: false });
+      expect(mockSourceSocket.send).toHaveBeenCalledWith(
+        testData,
+        { binary: false },
+        expect.any(Function),
+      );
     });
 
     it('should close connection when client socket is not ready', async () => {
@@ -411,15 +415,24 @@ describe('WebSocket K8s Proxy', () => {
 
       // All should be forwarded
       expect(mockSourceSocket.send).toHaveBeenCalledTimes(3);
-      expect(mockSourceSocket.send).toHaveBeenNthCalledWith(1, Buffer.from('first'), {
-        binary: false,
-      });
-      expect(mockSourceSocket.send).toHaveBeenNthCalledWith(2, Buffer.from('second'), {
-        binary: false,
-      });
-      expect(mockSourceSocket.send).toHaveBeenNthCalledWith(3, Buffer.from('third'), {
-        binary: false,
-      });
+      expect(mockSourceSocket.send).toHaveBeenNthCalledWith(
+        1,
+        Buffer.from('first'),
+        { binary: false },
+        expect.any(Function),
+      );
+      expect(mockSourceSocket.send).toHaveBeenNthCalledWith(
+        2,
+        Buffer.from('second'),
+        { binary: false },
+        expect.any(Function),
+      );
+      expect(mockSourceSocket.send).toHaveBeenNthCalledWith(
+        3,
+        Buffer.from('third'),
+        { binary: false },
+        expect.any(Function),
+      );
     });
   });
 

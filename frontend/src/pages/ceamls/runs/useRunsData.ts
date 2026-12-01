@@ -4,7 +4,7 @@ import * as React from 'react';
 import { useUser } from '#~/redux/selectors';
 import { ownerOf, useRunnerJobs, useRunnerPods, useRuns } from './api';
 import type { RunsState } from './api';
-import { isLive, runState, runnerOwner, runnerPerson } from './logic';
+import { isLive, isThere, runState, runnerOwner, runnerPerson } from './logic';
 import type { Run, RunnerPod, State } from './types';
 
 /** The time in seconds, read again every second while `fast`, else every 30 seconds. */
@@ -20,16 +20,19 @@ const useNow = (fast: boolean): number => {
 
 export type RunsData = RunsState & {
   pods: RunnerPod[];
-  /** The names of the runner pods, and of their Jobs. */
+  /** The names of the pods a run can still work in, and of the Jobs. */
   podNames: string[];
   jobNames: string[];
-  /** The pods and the Jobs were read. Until then no run counts as lost. */
+  /**
+   * The pods and the Jobs were read. Until then no run counts as lost, and
+   * no page may call the runner that a record names: only the cluster says
+   * which pods are runners.
+   */
   clusterLoaded: boolean;
   clusterError?: Error;
   /** The email of a person by the short name of their records. */
   people: Record<string, string>;
-  /** The email of the person who is signed in, and the short name of their records. */
-  me: string;
+  /** The short name of the records of the person who is signed in. */
   myOwner?: string;
   now: number;
   /** The state of a run, and whether it works or waits with its runner or its Job there. */
@@ -58,7 +61,10 @@ const useRunsData = (ns: string): RunsData => {
     };
   }, [username]);
 
-  const podNames = React.useMemo(() => pods.map((p) => p.metadata?.name ?? ''), [pods]);
+  const podNames = React.useMemo(
+    () => pods.filter(isThere).map((p) => p.metadata?.name ?? ''),
+    [pods],
+  );
   const jobNames = React.useMemo(() => jobs.map((j) => j.metadata?.name ?? ''), [jobs]);
   const people = React.useMemo(() => {
     const map: Record<string, string> = {};
@@ -96,7 +102,6 @@ const useRunsData = (ns: string): RunsData => {
     clusterLoaded,
     clusterError: podsError ?? jobsError,
     people,
-    me: username,
     myOwner,
     now,
     stateOf,

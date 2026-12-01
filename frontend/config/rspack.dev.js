@@ -222,7 +222,8 @@ module.exports = merge(
               secure: false,
               ws: true,
               changeOrigin: true,
-              headers,
+              // CEAMLS: the hub takes a websocket only from its own pages.
+              headers: { ...headers, origin: `https://${dashboardHost}` },
             },
           ];
         }
