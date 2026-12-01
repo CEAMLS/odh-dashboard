@@ -207,7 +207,12 @@ export const readChangedFiles = (v: unknown): ChangedFile[] => {
 // A run
 // ---------------------------------------------------------------------
 
-const SIGNALS = [130, 137, 143];
+// Ctrl-C and SIGTERM: someone stopped the run.
+const STOPPED = [130, 143];
+
+// SIGKILL: most of the time the memory was full, or the command did not end
+// when a person stopped it. "Stopped" would hide the first one.
+const KILLED = 137;
 
 export const hasEnded = (run: Run): boolean => run.exit !== null && run.exit !== undefined;
 
@@ -245,8 +250,11 @@ export const runState = (run: Run, pods: string[], jobs: string[], now: number):
   if (code === 0) {
     return { word: 'Ended', tone: 'ok' };
   }
-  if (SIGNALS.includes(code)) {
+  if (STOPPED.includes(code)) {
     return { word: 'Stopped', tone: 'off' };
+  }
+  if (code === KILLED) {
+    return { word: 'Killed', tone: 'bad' };
   }
   return { word: `Failed (${code})`, tone: 'bad' };
 };

@@ -119,6 +119,10 @@ describe('the state of a run', () => {
     expect(runState(run({ started: 0 }), pods, [], 1020).word).toBe('Waiting');
     expect(runState(run({ exit: 0, ended: 1100 }), [], [], 2000).word).toBe('Ended');
     expect(runState(run({ exit: 130, ended: 1100 }), [], [], 2000).word).toBe('Stopped');
+    expect(runState(run({ exit: 137, ended: 1100 }), [], [], 2000)).toEqual({
+      word: 'Killed',
+      tone: 'bad',
+    });
     expect(runState(run({ exit: 2, ended: 1100 }), [], [], 2000).word).toBe('Failed (2)');
   });
 
