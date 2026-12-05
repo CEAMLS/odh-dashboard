@@ -183,18 +183,23 @@ const SerialConsole: React.FC<Props> = ({
         setFull(false);
       }
     };
+    // The terminal stops the keys it takes before they reach the document, so
+    // this listens on the way down. The key that leaves does not go on to the
+    // shell, where it would change the next key typed.
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
         leaveFull();
       }
     };
     const onResize = () => fit.current?.fit();
     document.addEventListener('fullscreenchange', onChange);
-    document.addEventListener('keydown', onKey);
+    document.addEventListener('keydown', onKey, true);
     window.addEventListener('resize', onResize);
     return () => {
       document.removeEventListener('fullscreenchange', onChange);
-      document.removeEventListener('keydown', onKey);
+      document.removeEventListener('keydown', onKey, true);
       window.removeEventListener('resize', onResize);
     };
   }, [full, leaveFull]);

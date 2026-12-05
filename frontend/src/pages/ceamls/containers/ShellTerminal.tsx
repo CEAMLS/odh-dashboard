@@ -2,7 +2,9 @@
 // pod's exec websocket, through the hub's proxy. The shell is a login shell
 // of the image's user, so there is no password. Connects on request.
 import * as React from 'react';
+import { createPortal } from 'react-dom';
 import { Alert, Button, Content, Flex, FlexItem } from '@patternfly/react-core';
+import { ExpandIcon } from '@patternfly/react-icons';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
@@ -34,11 +36,14 @@ const framed = (channel: number, data: Uint8Array): Uint8Array => {
 
 const ShellTerminal: React.FC<Props> = ({ ns, pod, running, starting = false, user }) => {
   const holder = React.useRef<HTMLDivElement>(null);
+  const frame = React.useRef<HTMLDivElement>(null);
+  const overlay = React.useRef<HTMLDivElement>(null);
   const term = React.useRef<Terminal | null>(null);
   const fit = React.useRef<FitAddon | null>(null);
   const socket = React.useRef<WebSocket | null>(null);
   const [phase, setPhase] = React.useState<Phase>('idle');
   const [note, setNote] = React.useState<string | undefined>(undefined);
+  const [full, setFull] = React.useState(false);
 
   const disconnect = React.useCallback(() => {
     socket.current?.close();
@@ -142,6 +147,64 @@ const ShellTerminal: React.FC<Props> = ({ ns, pod, running, starting = false, us
   }, [running, phase, disconnect]);
 
   const live = phase === 'open' || phase === 'connecting';
+
+  // Full screen is the terminal pinned over the whole viewport. The terminal's
+  // own element moves into a layer on the document body, above the hub's
+  // masthead and sidebar, and back after. React does not manage that element,
+  // so the move is safe.
+  React.useLayoutEffect(() => {
+    const el = term.current?.element;
+    const target = full ? overlay.current : holder.current;
+    if (el && target && el.parentElement !== target) {
+      target.appendChild(el);
+      fit.current?.fit();
+      term.current?.focus();
+    }
+  }, [full]);
+
+  // The browser's own full screen mode is asked for too, and taken when it is
+  // granted. Esc leaves either way.
+  React.useEffect(() => {
+    if (!full) {
+      return undefined;
+    }
+    const onChange = () => {
+      if (!document.fullscreenElement) {
+        setFull(false);
+      }
+    };
+    // The terminal stops the keys it takes before they reach the document, so
+    // this listens on the way down. The key that leaves does not go on to the
+    // shell, where it would change the next key typed.
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setFull(false);
+      }
+    };
+    const onResize = () => fit.current?.fit();
+    document.addEventListener('fullscreenchange', onChange);
+    document.addEventListener('keydown', onKey, true);
+    window.addEventListener('resize', onResize);
+    void frame.current?.requestFullscreen().catch(() => undefined);
+    return () => {
+      document.removeEventListener('fullscreenchange', onChange);
+      document.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('resize', onResize);
+      if (document.fullscreenElement) {
+        void document.exitFullscreen().catch(() => undefined);
+      }
+    };
+  }, [full]);
+
+  // A shell that ended has nothing to show in full screen.
+  React.useEffect(() => {
+    if (!live) {
+      setFull(false);
+    }
+  }, [live]);
+
   return (
     <Flex direction={{ default: 'column' }} gap={{ default: 'gapSm' }}>
       <FlexItem>
@@ -162,6 +225,18 @@ const ShellTerminal: React.FC<Props> = ({ ns, pod, running, starting = false, us
               </Button>
             )}
           </FlexItem>
+          {live && (
+            <FlexItem>
+              <Button
+                variant="secondary"
+                icon={<ExpandIcon />}
+                onClick={() => setFull(true)}
+                data-testid="ceamls-sc-fullscreen"
+              >
+                Full screen
+              </Button>
+            </FlexItem>
+          )}
           <FlexItem>
             <Content component="small">
               {running
@@ -190,6 +265,47 @@ const ShellTerminal: React.FC<Props> = ({ ns, pod, running, starting = false, us
             padding: live ? 8 : 0,
           }}
         />
+        {full &&
+          createPortal(
+            <div
+              ref={frame}
+              data-testid="ceamls-sc-terminal-full"
+              style={{
+                position: 'fixed',
+                inset: 0,
+                zIndex: 10000,
+                display: 'flex',
+                flexDirection: 'column',
+                height: '100vh',
+                background: '#061a3a',
+              }}
+            >
+              <div
+                ref={overlay}
+                style={{ flex: 1, minHeight: 0, overflow: 'hidden', padding: 8 }}
+              />
+              <div
+                style={{
+                  color: '#c8d3e6',
+                  fontSize: 13,
+                  padding: '6px 12px',
+                  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+                }}
+              >
+                <Button
+                  variant="link"
+                  isInline
+                  onClick={() => setFull(false)}
+                  style={{ color: '#9ec1ff' }}
+                  data-testid="ceamls-sc-leave-fullscreen"
+                >
+                  Leave full screen
+                </Button>{' '}
+                (or Esc).
+              </div>
+            </div>,
+            document.body,
+          )}
       </FlexItem>
     </Flex>
   );
